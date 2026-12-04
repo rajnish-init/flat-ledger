@@ -4,6 +4,7 @@
   const CACHE_KEY = "flat-ledger-cache-v1";
   const PIN_KEY = "flat-ledger-pin";
   const DEMO_KEY = "flat-ledger-demo-v1";
+  const ME_KEY = "flat-ledger-usual-payer"; // remembers who usually pays on this phone
   const POLL_MS = 15000;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -24,6 +25,8 @@
     tab: "expense",
     month: "all",
     pendingDel: null,
+    peopleOpen: false,
+    ledgerLimit: 25,
     exp: { paidBy: null, split: null },
     adv: { who: null },
     paste: { paidBy: null, split: null },
@@ -163,8 +166,9 @@
   // ---------- chips ----------
   function sanitize() {
     const ids = allIds();
+    const me = lsGet(ME_KEY);
     const fix = (o) => {
-      if (o.paidBy !== KITTY && !ids.includes(o.paidBy)) o.paidBy = ids[0] || null;
+      if (o.paidBy !== KITTY && !ids.includes(o.paidBy)) o.paidBy = ids.includes(me) ? me : (ids[0] || null);
       if (o.split) { o.split = o.split.filter((id) => ids.includes(id)); if (!o.split.length || o.split.length === ids.length) o.split = null; }
     };
     fix(S.exp); fix(S.paste);
@@ -186,7 +190,7 @@
   }
   function toggleChip(g, id) {
     const G = groups[g]; if (!G) return; const o = G.obj();
-    if (!G.multi) o[G.key] = id;
+    if (!G.multi) { o[G.key] = id; if ((g === "exp-paid" || g === "paste-paid") && id !== KITTY) lsSet(ME_KEY, id); }
     else if (id === "__all") o[G.key] = null;
     else {
       const cur = new Set(o[G.key] || allIds());
@@ -207,6 +211,18 @@
     const c = compute();
     const noPeople = S.members.length === 0;
     const loading = S.mode === "loading" && !S.entries.length && !S.members.length;
+    const setup = noPeople && !loading;
+
+    // layout + flatmates panel (open for first-time setup, folded away after)
+    $("grid").classList.toggle("setup", setup);
+    const pOpen = setup || S.peopleOpen;
+    $("people-body").hidden = !pOpen;
+    $("people-card").classList.toggle("open", pOpen);
+    $("people-title").textContent = setup ? "Start here: add your flatmates" : "Flatmates";
+    $("people-hint").hidden = !setup;
+    $("people-toggle").hidden = setup || loading;
+    $("people-toggle").textContent = S.peopleOpen ? "Done" : "Edit";
+    $("people-toggle").setAttribute("aria-expanded", String(pOpen));
 
     // status
     const label = S.busy ? "Syncing…" :
@@ -282,6 +298,9 @@
       .slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0));
     const mSpent = list.filter((e) => e.type === "expense").reduce((s, e) => s + (Number(e.amount) || 0), 0);
     $("month-total").textContent = list.length ? `Spent ${money(mSpent)}` : "";
+    $("ledger-more").hidden = list.length <= S.ledgerLimit;
+    $("ledger-more").textContent = `Show older entries (${list.length - S.ledgerLimit} more)`;
+    list.length = Math.min(list.length, S.ledgerLimit);
     if (!list.length) {
       $("ledger").innerHTML = `<p class="empty" style="padding:14px 0 4px 56px">${loading ? "Loading…" : "No entries yet. Whatever you add shows up here like a page in your notebook."}</p>`;
     } else {
@@ -362,7 +381,9 @@
 
   $("e-amount").addEventListener("input", render);
   $("p-text").addEventListener("input", render);
-  $("month").addEventListener("change", (e) => { S.month = e.target.value; render(); });
+  $("month").addEventListener("change", (e) => { S.month = e.target.value; S.ledgerLimit = 25; render(); });
+  $("ledger-more").addEventListener("click", () => { S.ledgerLimit += 50; render(); });
+  $("people-toggle").addEventListener("click", () => { S.peopleOpen = !S.peopleOpen; $("people-err").textContent = ""; render(); if (S.peopleOpen) $("new-person").focus(); });
 
   $("f-expense").addEventListener("submit", async (ev) => {
     ev.preventDefault();

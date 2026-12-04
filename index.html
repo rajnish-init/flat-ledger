@@ -72,12 +72,23 @@ h2 { font-size: 1.15rem; font-weight: 600; }
 .dot.live { background: var(--good); box-shadow: 0 0 0 3px var(--good-soft); }
 .banner { background: var(--warn-soft); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 14px; margin-bottom: 16px; font-size: 0.92rem; }
 
-.grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); grid-template-areas: "add bal" "add settle" "people ledger"; align-items: start; }
+/* Ordered by how often each part is used: add (daily) → balances (daily glance) → settle (monthly) → copy (checking) → flatmates (one-time).
+   On a laptop the add panel stays pinned on the left while the right column scrolls.
+   Before anyone is added, Flatmates moves to the front as the first step. */
+.grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); grid-template-areas: "add bal" "add settle" "add ledger" "add people"; align-items: start; }
+.grid.setup { grid-template-areas: "add people" "add bal" "add settle" "add ledger"; }
 .area-balances { grid-area: bal; } .area-add { grid-area: add; } .area-settle { grid-area: settle; }
 .area-ledger { grid-area: ledger; } .area-people { grid-area: people; }
+@media (min-width: 861px) {
+  .area-add { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 16px); max-height: calc(100vh - 32px); overflow-y: auto; }
+}
 @media (max-width: 860px) {
   .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "add" "bal" "settle" "ledger" "people"; }
+  .grid.setup { grid-template-areas: "people" "add" "bal" "settle" "ledger"; }
 }
+.people-head { margin-bottom: 0; }
+.area-people.open .people-head { margin-bottom: 14px; }
+.more { margin-top: 12px; width: 100%; }
 .card { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; min-width: 0; }
 .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
 .sub { color: var(--muted); font-size: 0.85rem; }
@@ -187,7 +198,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
   <div class="banner" id="banner" hidden></div>
   <div class="banner demo-note" id="demo-note" hidden><b>Demo mode.</b> This copy isn't connected to your Google Sheet yet, so entries are saved on this device only. Add your web app URL to <code>config.js</code> to share it with the flat.</div>
 
-  <main class="grid">
+  <main class="grid" id="grid">
     <section class="card area-balances">
       <div class="sec-head">
         <h2>Who owes what</h2>
@@ -262,16 +273,23 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
         </div>
       </div>
       <div id="ledger" class="ledger-sheet"></div>
+      <button type="button" class="btn ghost small more" id="ledger-more" hidden>Show older entries</button>
     </section>
 
-    <section class="card area-people">
-      <div class="sec-head"><h2>Flatmates</h2><span class="sub" id="people-count"></span></div>
-      <div class="people" id="people"></div>
-      <form class="addp" id="f-person" autocomplete="off">
-        <input type="text" id="new-person" placeholder="Add a name" maxlength="30" aria-label="New flatmate name">
-        <button class="btn small" type="submit">Add</button>
-      </form>
-      <p class="err" id="people-err"></p>
+    <section class="card area-people" id="people-card">
+      <div class="sec-head people-head">
+        <h2 id="people-title">Flatmates</h2>
+        <span class="row" style="align-items:center;gap:10px"><span class="sub" id="people-count"></span><button type="button" class="linkbtn" id="people-toggle" aria-expanded="false" aria-controls="people-body">Edit</button></span>
+      </div>
+      <div id="people-body" hidden>
+        <p class="hint" id="people-hint" hidden style="margin-bottom:12px">Add everyone who shares the expenses. You can rename or remove people later.</p>
+        <div class="people" id="people"></div>
+        <form class="addp" id="f-person" autocomplete="off">
+          <input type="text" id="new-person" placeholder="Add a name" maxlength="30" aria-label="New flatmate name">
+          <button class="btn small" type="submit">Add</button>
+        </form>
+        <p class="err" id="people-err"></p>
+      </div>
     </section>
   </main>
 </div>
