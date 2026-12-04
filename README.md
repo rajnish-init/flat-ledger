@@ -1,0 +1,44 @@
+# Flat Ledger
+
+A shared expense book for a flat of 4–6 people. Log purchases and advances, see who owes whom, and settle up in the fewest payments. Nobody needs to log in: the data lives in a Google Sheet owned by one person, and the website is free on GitHub Pages.
+
+## One-time setup (about 15 minutes, done by one person)
+
+### 1. Make the Google Sheet and its backend
+1. Go to <https://sheets.new> and name the sheet **Flat Ledger**.
+2. In the menu, open **Extensions → Apps Script**.
+3. Delete the code that's already there, then paste in everything from [`apps-script/Code.gs`](apps-script/Code.gs).
+4. Optional: put a flat PIN on line 9, for example `const FLAT_PIN = "4521";`. Everyone types it once on their phone. Leave it as `""` for no PIN.
+5. Click **Save** (the disk icon).
+6. Click **Deploy → New deployment**. Click the gear next to "Select type" and choose **Web app**.
+   - Execute as: **Me**
+   - Who has access: **Anyone**
+7. Click **Deploy**, then **Authorize access** and pick your Google account.
+   Google will warn that the app isn't verified. That's normal for your own script: click **Advanced → Go to Untitled project (unsafe) → Allow**.
+8. Copy the **Web app URL**. It ends in `/exec`.
+
+### 2. Connect the website
+Open `config.js` and paste the URL between the quotes:
+
+```js
+window.FLAT_LEDGER_API = "https://script.google.com/macros/s/AKfy..../exec";
+```
+
+### 3. Put it online with GitHub Pages
+1. Create a new repository on GitHub, for example `flat-ledger`, and upload all the files in this folder.
+2. In the repository, go to **Settings → Pages**. Under "Branch", choose **main** and **/ (root)**, then **Save**.
+3. After a minute your app is live at `https://<your-username>.github.io/flat-ledger/`.
+
+### 4. Share it
+- Send the link in your flat's WhatsApp group.
+- On each phone, open the link and add it to the home screen:
+  - **iPhone (Safari):** Share button → **Add to Home Screen**
+  - **Android (Chrome):** ⋮ menu → **Add to Home screen** / **Install app**
+
+## Good to know
+- **Anyone with the link can add or delete entries.** Keep it inside the flat's group, or set a PIN.
+- On a free GitHub account, the repository has to be public for Pages to work. People who find the repository can see the Sheet's web address, so set a PIN if that bothers you.
+- Phones check for new entries every 15 seconds, and whenever someone opens the app. Tap the status pill at the top to refresh straight away.
+- **The Sheet is your backup.** The `Members` and `Entries` tabs hold everything. You can read them, but edit them only if you know what you're changing: names are matched by the id in column A.
+- **If you change `Code.gs` later:** go to **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. The URL stays the same.
+- Without a URL in `config.js`, the app runs in demo mode and saves to that device only.

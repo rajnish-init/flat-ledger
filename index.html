@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Flat Ledger</title>
+<meta name="theme-color" content="#2747c9">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Flat Ledger">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-512.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,800&family=Figtree:wght@400;500;600;700&family=Kalam:wght@400;700&display=swap">
+<style>
+/* Layout: a shared-house notebook. Summary (balances) up top, entry form beside it, ruled "copy" ledger below. */
+:root {
+  --paper: #f3f6fb;
+  --sheet: #ffffff;
+  --ink: #1a2340;
+  --muted: #5b6585;
+  --line: #e2e8f3;
+  --rule: #cfdaee;
+  --margin: #e0605a;
+  --accent: #2747c9;
+  --accent-ink: #ffffff;
+  --accent-soft: #e7ecfc;
+  --good: #19825a;
+  --good-soft: #e3f4ec;
+  --bad: #c2412d;
+  --bad-soft: #fbe9e5;
+  --warn-soft: #fff4d8;
+  --font-display: "Bricolage Grotesque", "Avenir Next", system-ui, sans-serif;
+  --font-body: "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-hand: "Kalam", "Comic Neue", "Segoe Print", cursive;
+  --r: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #0e1322; --sheet: #161d33; --ink: #e8ecf8; --muted: #9ba5c6;
+    --line: #253050; --rule: #2a3658; --margin: #b9544e;
+    --accent: #8ea4ff; --accent-ink: #0e1322; --accent-soft: #1f2a50;
+    --good: #52c793; --good-soft: #15342a; --bad: #ff8b74; --bad-soft: #3a1f1c; --warn-soft: #3a3118;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #0e1322; --sheet: #161d33; --ink: #e8ecf8; --muted: #9ba5c6;
+  --line: #253050; --rule: #2a3658; --margin: #b9544e;
+  --accent: #8ea4ff; --accent-ink: #0e1322; --accent-soft: #1f2a50;
+  --good: #52c793; --good-soft: #15342a; --bad: #ff8b74; --bad-soft: #3a1f1c; --warn-soft: #3a3118;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--paper); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 1180px; margin: 0 auto; padding-block: 24px 48px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { font-family: var(--font-display); margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+h1 { font-size: clamp(1.9rem, 4vw, 2.6rem); font-weight: 800; }
+h2 { font-size: 1.15rem; font-weight: 600; }
+.eyebrow { margin: 0 0 2px; font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.num { font-variant-numeric: tabular-nums; }
+
+.top { display: flex; align-items: end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 18px; }
+.status { display: inline-flex; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--muted); background: var(--sheet); border: 1px solid var(--line); padding: 5px 12px; border-radius: 999px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.dot.live { background: var(--good); box-shadow: 0 0 0 3px var(--good-soft); }
+.banner { background: var(--warn-soft); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 14px; margin-bottom: 16px; font-size: 0.92rem; }
+
+.grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); grid-template-areas: "bal add" "settle add" "ledger people"; align-items: start; }
+.area-balances { grid-area: bal; } .area-add { grid-area: add; } .area-settle { grid-area: settle; }
+.area-ledger { grid-area: ledger; } .area-people { grid-area: people; }
+@media (max-width: 860px) {
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "bal" "add" "settle" "ledger" "people"; }
+}
+.card { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; min-width: 0; }
+.sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.sub { color: var(--muted); font-size: 0.85rem; }
+
+/* Balances */
+.bal-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 10px; }
+.bal { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.bal .who { font-weight: 600; overflow-wrap: anywhere; }
+.bal .net { font-family: var(--font-display); font-size: 1.45rem; font-weight: 800; line-height: 1.15; }
+.bal .tag { font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+.bal.pos .net, .bal.pos .tag { color: var(--good); }
+.bal.neg .net, .bal.neg .tag { color: var(--bad); }
+.bal.zero .tag { color: var(--muted); }
+.bal .brk { font-size: 0.78rem; color: var(--muted); }
+.bal.kitty { background: var(--accent-soft); border-color: transparent; }
+.bal.kitty .net { color: var(--accent); }
+
+/* Tabs + forms */
+.tabs { display: flex; gap: 4px; background: var(--paper); padding: 4px; border-radius: 11px; margin-bottom: 16px; }
+.tabs button { flex: 1; border: 0; background: transparent; color: var(--muted); font: 600 0.9rem var(--font-body); padding: 8px 6px; border-radius: 8px; cursor: pointer; }
+.tabs button[aria-selected="true"] { background: var(--sheet); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+form { display: flex; flex-direction: column; gap: 14px; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field > span, .lbl { font-size: 0.8rem; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; }
+.row > .field { flex: 1 1 140px; }
+input[type="text"], input[type="date"], input[type="number"], input:not([type]), textarea, select {
+  font: inherit; color: var(--ink); background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; padding: 9px 11px; width: 100%; min-width: 0;
+}
+textarea { font-family: var(--font-hand); font-size: 1.05rem; line-height: 1.7; min-height: 150px; resize: vertical;
+  background-image: repeating-linear-gradient(to bottom, transparent 0, transparent calc(1.7em - 1px), var(--rule) calc(1.7em - 1px), var(--rule) 1.7em);
+  background-attachment: local; background-position: 0 9px; }
+.amount-box { position: relative; }
+.amount-box::before { content: "₹"; position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--muted); font-weight: 600; font-size: 1.2rem; }
+.amount-box input { padding-left: 30px; font-size: 1.35rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--rule); background: var(--sheet); color: var(--ink); font: 500 0.88rem var(--font-body); padding: 6px 12px; border-radius: 999px; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.chip.k[aria-pressed="false"] { border-style: dashed; }
+.linkbtn { border: 0; background: none; color: var(--accent); font: 600 0.8rem var(--font-body); cursor: pointer; padding: 0; }
+.btn { border: 0; background: var(--accent); color: var(--accent-ink); font: 700 0.95rem var(--font-body); padding: 11px 16px; border-radius: 10px; cursor: pointer; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn.ghost { background: var(--accent-soft); color: var(--accent); }
+.btn.small { padding: 6px 12px; font-size: 0.82rem; }
+.hint { font-size: 0.82rem; color: var(--muted); margin: 0; }
+.err { font-size: 0.85rem; color: var(--bad); margin: 0; min-height: 0; }
+.ok { font-size: 0.85rem; color: var(--good); margin: 0; }
+.preview { border: 1px dashed var(--rule); border-radius: 10px; padding: 8px 12px; font-size: 0.88rem; display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow: auto; }
+.preview div { display: flex; justify-content: space-between; gap: 10px; }
+.preview .bad { color: var(--bad); }
+
+/* Settle */
+.settle-list { display: flex; flex-direction: column; gap: 8px; }
+.tx { display: flex; align-items: center; gap: 10px; justify-content: space-between; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.tx .what { min-width: 0; overflow-wrap: anywhere; }
+.tx .amt { font-weight: 700; font-variant-numeric: tabular-nums; }
+.tx.kit { background: var(--paper); }
+.empty { color: var(--muted); font-size: 0.92rem; padding: 6px 0; }
+
+/* Ledger: the notebook copy */
+.ledger-sheet { border-top: 1px solid var(--rule); }
+.day { font-family: var(--font-hand); font-weight: 700; color: var(--accent); padding: 12px 0 2px 56px; border-bottom: 1px solid var(--rule); }
+.ent { position: relative; display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; padding: 7px 0 7px 56px; border-bottom: 1px solid var(--rule); min-height: 44px; }
+.ledger-sheet .day::before, .ent::before { content: ""; position: absolute; left: 44px; top: 0; bottom: 0; border-left: 2px solid var(--margin); opacity: 0.55; }
+.day { position: relative; }
+.ent .desc { font-family: var(--font-hand); font-size: 1.1rem; line-height: 1.25; overflow-wrap: anywhere; min-width: 0; }
+.ent .meta { display: block; font-family: var(--font-body); font-size: 0.78rem; color: var(--muted); }
+.ent .amt { font-family: var(--font-hand); font-weight: 700; font-size: 1.15rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ent.adv .amt { color: var(--good); }
+.ent.pay .amt { color: var(--muted); }
+.ent .badge { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); width: 34px; text-align: center; }
+.ent.adv .badge { color: var(--good); }
+.del { border: 0; background: none; color: var(--muted); cursor: pointer; font: 600 0.78rem var(--font-body); padding: 4px 6px; border-radius: 6px; }
+.del:hover { color: var(--bad); }
+.del.confirm { background: var(--bad-soft); color: var(--bad); }
+.month-sel { width: auto; padding: 6px 10px; font-size: 0.88rem; }
+
+/* People */
+.people { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.person { display: flex; gap: 8px; align-items: center; }
+.person input { flex: 1; }
+.person .del { flex: none; }
+.addp { display: flex; gap: 8px; }
+.addp input { flex: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .chip, .tabs button, .btn { transition: background-color .15s, color .15s, box-shadow .15s; }
+}
+
+.status { cursor: pointer; font-family: var(--font-body); }
+.gate { position: fixed; inset: 0; z-index: 30; background: var(--paper); display: grid; place-items: center; padding: 24px max(16px, env(safe-area-inset-left, 0px)); }
+.gate .card { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 12px; }
+.gate input { font-size: 1.4rem; letter-spacing: 0.3em; text-align: center; }
+.demo-note { margin-bottom: 16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <p class="eyebrow">Shared house expenses</p>
+      <h1>Flat Ledger</h1>
+    </div>
+    <button type="button" class="status" id="status" title="Refresh"><span class="dot"></span><span>Opening…</span></button>
+  </header>
+  <div class="banner" id="banner" hidden></div>
+  <div class="banner demo-note" id="demo-note" hidden><b>Demo mode.</b> This copy isn't connected to your Google Sheet yet, so entries are saved on this device only. Add your web app URL to <code>config.js</code> to share it with the flat.</div>
+
+  <main class="grid">
+    <section class="card area-balances">
+      <div class="sec-head">
+        <h2>Who owes what</h2>
+        <span class="sub num" id="totals"></span>
+      </div>
+      <div id="balances" class="bal-grid"></div>
+    </section>
+
+    <section class="card area-add" id="add-card">
+      <div class="tabs" role="tablist" aria-label="Add to ledger">
+        <button type="button" role="tab" id="tab-expense" data-tab="expense" aria-selected="true">Expense</button>
+        <button type="button" role="tab" id="tab-advance" data-tab="advance" aria-selected="false">Advance</button>
+        <button type="button" role="tab" id="tab-paste" data-tab="paste" aria-selected="false">From notebook</button>
+      </div>
+
+      <form id="f-expense" autocomplete="off">
+        <div class="row">
+          <label class="field"><span>Amount</span>
+            <div class="amount-box"><input id="e-amount" inputmode="decimal" placeholder="0" required></div>
+          </label>
+          <label class="field"><span>Date</span><input type="date" id="e-date"></label>
+        </div>
+        <label class="field"><span>What was it?</span><input type="text" id="e-desc" placeholder="Vegetables, milk, gas cylinder…" maxlength="80"></label>
+        <div class="field"><span class="lbl">Paid by</span><div class="chips" id="c-exp-paid"></div></div>
+        <div class="field"><span class="lbl">Split between <button type="button" class="linkbtn" data-g="exp-split" data-id="__all">Everyone</button></span><div class="chips" id="c-exp-split"></div></div>
+        <p class="hint" id="e-hint"></p>
+        <p class="err" id="e-err"></p>
+        <button class="btn" type="submit" id="e-submit">Add expense</button>
+      </form>
+
+      <form id="f-advance" autocomplete="off" hidden>
+        <p class="hint">An advance is money someone puts into the shared kitty. Spend from it later by choosing <b>Kitty</b> under "Paid by".</p>
+        <div class="field"><span class="lbl">Who gave it</span><div class="chips" id="c-adv-who"></div></div>
+        <div class="row">
+          <label class="field"><span>Amount</span>
+            <div class="amount-box"><input id="a-amount" inputmode="decimal" placeholder="0" required></div>
+          </label>
+          <label class="field"><span>Date</span><input type="date" id="a-date"></label>
+        </div>
+        <label class="field"><span>Note (optional)</span><input type="text" id="a-note" placeholder="December advance" maxlength="80"></label>
+        <p class="err" id="a-err"></p>
+        <button class="btn" type="submit" id="a-submit">Add advance</button>
+      </form>
+
+      <form id="f-paste" autocomplete="off" hidden>
+        <label class="field"><span>Copy lines from your notebook, one item per line</span>
+          <textarea id="p-text" placeholder="Milk 60&#10;Bread 45&#10;2 kg rice 120&#10;Onions - 80"></textarea>
+        </label>
+        <div class="preview" id="p-preview" hidden></div>
+        <div class="row">
+          <label class="field"><span>Date</span><input type="date" id="p-date"></label>
+        </div>
+        <div class="field"><span class="lbl">Paid by</span><div class="chips" id="c-paste-paid"></div></div>
+        <div class="field"><span class="lbl">Split between <button type="button" class="linkbtn" data-g="paste-split" data-id="__all">Everyone</button></span><div class="chips" id="c-paste-split"></div></div>
+        <p class="err" id="p-err"></p>
+        <button class="btn" type="submit" id="p-submit">Add items</button>
+      </form>
+      <p class="ok" id="add-ok" hidden></p>
+    </section>
+
+    <section class="card area-settle">
+      <div class="sec-head"><h2>Settle up</h2><span class="sub">Fewest payments to clear everything</span></div>
+      <div id="settle" class="settle-list"></div>
+    </section>
+
+    <section class="card area-ledger">
+      <div class="sec-head">
+        <h2>The copy</h2>
+        <div class="row" style="align-items:center">
+          <span class="sub num" id="month-total"></span>
+          <select id="month" class="month-sel" aria-label="Show month"></select>
+        </div>
+      </div>
+      <div id="ledger" class="ledger-sheet"></div>
+    </section>
+
+    <section class="card area-people">
+      <div class="sec-head"><h2>Flatmates</h2><span class="sub" id="people-count"></span></div>
+      <div class="people" id="people"></div>
+      <form class="addp" id="f-person" autocomplete="off">
+        <input type="text" id="new-person" placeholder="Add a name" maxlength="30" aria-label="New flatmate name">
+        <button class="btn small" type="submit">Add</button>
+      </form>
+      <p class="err" id="people-err"></p>
+    </section>
+  </main>
+</div>
+
+<div class="gate" id="gate" hidden>
+  <form class="card" id="gate-form" autocomplete="off">
+    <h2>Enter the flat PIN</h2>
+    <p class="hint">Ask whoever set up the ledger. You only need to type it once on this phone.</p>
+    <input type="password" id="gate-pin" inputmode="numeric" aria-label="Flat PIN" required>
+    <p class="err" id="gate-err"></p>
+    <button class="btn" type="submit">Open ledger</button>
+  </form>
+</div>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

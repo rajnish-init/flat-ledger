@@ -1,0 +1,434 @@
+(() => {
+  const API = (window.FLAT_LEDGER_API || "").trim();
+  const KITTY = "kitty";
+  const CACHE_KEY = "flat-ledger-cache-v1";
+  const PIN_KEY = "flat-ledger-pin";
+  const DEMO_KEY = "flat-ledger-demo-v1";
+  const POLL_MS = 15000;
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const nf = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2, minimumFractionDigits: 0 });
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const money = (n) => "₹" + nf.format(r2(Math.abs(n)));
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+  const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch {} };
+
+  const S = {
+    mode: API ? "loading" : "demo", // loading | synced | offline | demo
+    busy: 0,
+    lastSync: 0,
+    members: [],
+    entries: [],
+    tab: "expense",
+    month: "all",
+    pendingDel: null,
+    exp: { paidBy: null, split: null },
+    adv: { who: null },
+    paste: { paidBy: null, split: null },
+  };
+  let pin = lsGet(PIN_KEY) || "";
+
+  // ---------- backend ----------
+  async function call(payload) {
+    const res = await fetch(API, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids a CORS preflight
+      body: JSON.stringify({ ...payload, pin }),
+      redirect: "follow",
+    });
+    if (!res.ok) throw new Error("http " + res.status);
+    const data = await res.json();
+    if (!data.ok) { const e = new Error(data.error || "server"); e.code = data.error; throw e; }
+    return data;
+  }
+  function apply(data) {
+    S.members = data.members || [];
+    S.entries = data.entries || [];
+    S.lastSync = Date.now();
+    S.mode = "synced";
+    hideBanner();
+    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, entries: S.entries, at: S.lastSync }));
+  }
+  function failed(err, during) {
+    if (err && err.code === "pin") { showGate(pin ? "That PIN didn't work. Ask whoever set up the ledger." : ""); return; }
+    S.mode = "offline";
+    showBanner(during === "write"
+      ? "That change didn't save. Check your internet and try again."
+      : "Can't reach the ledger right now. Showing the last saved copy.");
+  }
+  async function refresh() {
+    if (S.mode === "demo" || S.busy) { render(); return; }
+    S.busy++; render();
+    try { apply(await call({ action: "get" })); } catch (e) { failed(e, "read"); }
+    S.busy--; render();
+  }
+  // Optimistic write: change the screen now, then save; the server's reply becomes the truth.
+  async function write(payload, localChange) {
+    localChange();
+    if (S.mode === "demo") { lsSet(DEMO_KEY, JSON.stringify({ members: S.members, entries: S.entries })); render(); return true; }
+    S.busy++; render();
+    let ok = true;
+    try { apply(await call(payload)); } catch (e) { ok = false; failed(e, "write"); }
+    S.busy--;
+    if (!ok) await refresh();
+    render();
+    return ok;
+  }
+  const addEntries = (list) => {
+    const withIds = list.map((e) => ({ id: uid(), ...e }));
+    return write({ action: "add", entries: withIds }, () => { S.entries = S.entries.concat(withIds); });
+  };
+  const deleteEntry = (id) => write({ action: "delete", id }, () => { S.entries = S.entries.filter((e) => e.id !== id); });
+  const saveMembers = (members) => write({ action: "saveMembers", members }, () => { S.members = members; });
+
+  // ---------- PIN gate ----------
+  function showGate(msg) {
+    $("gate").hidden = false;
+    $("gate-err").textContent = msg || "";
+    $("gate-pin").value = "";
+    setTimeout(() => $("gate-pin").focus(), 50);
+  }
+  $("gate-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    pin = $("gate-pin").value.trim();
+    lsSet(PIN_KEY, pin);
+    $("gate").hidden = true;
+    refresh();
+  });
+
+  function showBanner(t) { const b = $("banner"); b.textContent = t; b.hidden = false; }
+  function hideBanner() { $("banner").hidden = true; }
+
+  // ---------- maths ----------
+  const nameOf = (id) => id === KITTY ? "Kitty" : (S.members.find((m) => m.id === id)?.name || "Removed person");
+  const allIds = () => S.members.map((m) => m.id);
+
+  function compute() {
+    const b = {};
+    S.members.forEach((m) => (b[m.id] = { adv: 0, paid: 0, share: 0, sent: 0, recv: 0 }));
+    let kittyIn = 0, kittyOut = 0, spent = 0;
+    for (const e of S.entries) {
+      const amt = Number(e.amount) || 0;
+      if (e.type === "expense") {
+        spent += amt;
+        if (e.paidBy === KITTY) kittyOut += amt;
+        else if (b[e.paidBy]) b[e.paidBy].paid += amt;
+        let split = (e.split || []).filter((id) => b[id]);
+        if (!split.length) split = allIds();
+        if (split.length) split.forEach((id) => (b[id].share += amt / split.length));
+      } else if (e.type === "advance") {
+        kittyIn += amt;
+        if (b[e.member]) b[e.member].adv += amt;
+      } else if (e.type === "payment") {
+        if (e.from === KITTY) kittyOut += amt; else if (b[e.from]) b[e.from].sent += amt;
+        if (e.to === KITTY) kittyIn += amt; else if (b[e.to]) b[e.to].recv += amt;
+      }
+    }
+    for (const id in b) { const x = b[id]; x.net = x.adv + x.paid + x.sent - x.share - x.recv; }
+    return { b, kitty: kittyIn - kittyOut, kittyIn, kittyOut, spent };
+  }
+
+  function settle(c) {
+    const nets = S.members.map((m) => ({ id: m.id, net: c.b[m.id].net }));
+    nets.push({ id: KITTY, net: -c.kitty });
+    const kLast = (a, b) => (a.id === KITTY) - (b.id === KITTY) || b.net - a.net;
+    const cred = nets.filter((n) => n.net > 0.009).map((n) => ({ ...n })).sort(kLast);
+    const debt = nets.filter((n) => n.net < -0.009).map((n) => ({ id: n.id, net: -n.net })).sort(kLast);
+    const out = []; let i = 0, j = 0;
+    while (i < debt.length && j < cred.length) {
+      const x = Math.min(debt[i].net, cred[j].net);
+      if (x > 0.009) out.push({ from: debt[i].id, to: cred[j].id, amount: r2(x) });
+      debt[i].net -= x; cred[j].net -= x;
+      if (debt[i].net < 0.01) i++;
+      if (cred[j].net < 0.01) j++;
+    }
+    return out;
+  }
+
+  function parseNotebook(text) {
+    return text.split(/\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
+      const nums = [...line.matchAll(/\d+(?:[.,]\d{1,2})?/g)];
+      if (!nums.length) return { line, bad: true };
+      const last = nums[nums.length - 1];
+      const amount = parseFloat(last[0].replace(",", "."));
+      const desc = (line.slice(0, last.index) + line.slice(last.index + last[0].length))
+        .replace(/₹|rs\.?|inr|\/-/gi, " ").replace(/[\s\-–:=]+$/g, "").replace(/^[\s\-–:=]+/g, "").replace(/\s{2,}/g, " ").trim();
+      if (!(amount > 0)) return { line, bad: true };
+      return { desc: desc || "Item", amount };
+    });
+  }
+
+  // ---------- chips ----------
+  function sanitize() {
+    const ids = allIds();
+    const fix = (o) => {
+      if (o.paidBy !== KITTY && !ids.includes(o.paidBy)) o.paidBy = ids[0] || null;
+      if (o.split) { o.split = o.split.filter((id) => ids.includes(id)); if (!o.split.length || o.split.length === ids.length) o.split = null; }
+    };
+    fix(S.exp); fix(S.paste);
+    if (!ids.includes(S.adv.who)) S.adv.who = ids[0] || null;
+  }
+  const groups = {
+    "exp-paid": { obj: () => S.exp, key: "paidBy", multi: false, kitty: true },
+    "exp-split": { obj: () => S.exp, key: "split", multi: true },
+    "adv-who": { obj: () => S.adv, key: "who", multi: false },
+    "paste-paid": { obj: () => S.paste, key: "paidBy", multi: false, kitty: true },
+    "paste-split": { obj: () => S.paste, key: "split", multi: true },
+  };
+  function chipHTML(g) {
+    const G = groups[g]; const o = G.obj(); const v = o[G.key];
+    const sel = G.multi ? (v || allIds()) : [v];
+    let h = S.members.map((m) => `<button type="button" class="chip" data-g="${g}" data-id="${esc(m.id)}" aria-pressed="${sel.includes(m.id)}">${esc(m.name)}</button>`).join("");
+    if (G.kitty && h) h += `<button type="button" class="chip k" data-g="${g}" data-id="${KITTY}" aria-pressed="${v === KITTY}">Kitty (advance money)</button>`;
+    return h || `<span class="hint">Add flatmates first.</span>`;
+  }
+  function toggleChip(g, id) {
+    const G = groups[g]; if (!G) return; const o = G.obj();
+    if (!G.multi) o[G.key] = id;
+    else if (id === "__all") o[G.key] = null;
+    else {
+      const cur = new Set(o[G.key] || allIds());
+      if (cur.has(id)) { if (cur.size === 1) return; cur.delete(id); } else cur.add(id);
+      o[G.key] = cur.size === S.members.length ? null : [...cur];
+    }
+    render();
+  }
+
+  // ---------- render ----------
+  function ago(t) {
+    const s = Math.round((Date.now() - t) / 1000);
+    return s < 20 ? "just now" : s < 90 ? "1 min ago" : s < 3600 ? Math.round(s / 60) + " min ago" : "a while ago";
+  }
+
+  function render() {
+    sanitize();
+    const c = compute();
+    const noPeople = S.members.length === 0;
+    const loading = S.mode === "loading" && !S.entries.length && !S.members.length;
+
+    // status
+    const label = S.busy ? "Syncing…" :
+      { loading: "Opening…", synced: "Synced " + ago(S.lastSync), offline: "Offline · tap to retry", demo: "Demo · this phone only" }[S.mode];
+    $("status").innerHTML = `<span class="dot ${S.mode === "synced" && !S.busy ? "live" : ""}"></span><span></span>`;
+    $("status").lastChild.textContent = label;
+    $("demo-note").hidden = S.mode !== "demo";
+
+    $("totals").textContent = S.entries.length ? `Total spent ${money(c.spent)}` : "";
+
+    // balances
+    let bh = "";
+    if (loading) bh = `<p class="empty">Loading the ledger…</p>`;
+    else if (noPeople) bh = `<p class="empty">Start by adding the people in your flat under <b>Flatmates</b>. Then add each expense or advance as it happens, and this box will show who gets money back and who owes.</p>`;
+    else {
+      bh = S.members.map((m) => {
+        const x = c.b[m.id]; const n = r2(x.net);
+        const cls = n > 0.009 ? "pos" : n < -0.009 ? "neg" : "zero";
+        const tag = cls === "pos" ? "Gets back" : cls === "neg" ? "Owes" : "All square";
+        const parts = [];
+        if (x.adv) parts.push(`Advance ${money(x.adv)}`);
+        if (x.paid) parts.push(`Paid ${money(x.paid)}`);
+        parts.push(`Share ${money(x.share)}`);
+        const settled = x.sent - x.recv;
+        if (Math.abs(settled) > 0.009) parts.push(`${settled > 0 ? "Settled out" : "Settled in"} ${money(settled)}`);
+        return `<div class="bal ${cls}"><span class="who">${esc(m.name)}</span><span class="tag">${tag}</span><span class="net num">${cls === "zero" ? "₹0" : money(n)}</span><span class="brk num">${parts.join(" · ")}</span></div>`;
+      }).join("");
+      const kshort = c.kitty < -0.009;
+      bh += `<div class="bal kitty"><span class="who">Kitty</span><span class="tag" style="color:var(--accent)">${kshort ? "Short by" : "Cash left"}</span><span class="net num">${money(c.kitty)}</span><span class="brk num">In ${money(c.kittyIn)} · Out ${money(c.kittyOut)}</span></div>`;
+    }
+    $("balances").innerHTML = bh;
+
+    for (const g in groups) { const el = $("c-" + g); if (el) el.innerHTML = chipHTML(g); }
+    const amt = parseFloat(($("e-amount").value || "").replace(",", "."));
+    const splitN = (S.exp.split || allIds()).length;
+    $("e-hint").textContent = amt > 0 && splitN ? `${money(amt / splitN)} each for ${splitN} ${splitN === 1 ? "person" : "people"}${S.exp.paidBy === KITTY ? ", paid from the kitty" : ""}.` : "";
+
+    document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === S.tab)));
+    $("f-expense").hidden = S.tab !== "expense";
+    $("f-advance").hidden = S.tab !== "advance";
+    $("f-paste").hidden = S.tab !== "paste";
+    renderPastePreview();
+
+    const lock = noPeople || loading;
+    ["e-submit", "a-submit", "p-submit"].forEach((id) => ($(id).disabled = lock || (id === "p-submit" && !pasteValid().length)));
+
+    // settle
+    const tx = noPeople ? [] : settle(c);
+    S._tx = tx;
+    $("settle").innerHTML = noPeople ? `<p class="empty">Nothing to settle yet.</p>` :
+      tx.length ? tx.map((t, i) => {
+        const isK = t.from === KITTY || t.to === KITTY;
+        let what;
+        if (t.from === KITTY) what = `Give <b>${esc(nameOf(t.to))}</b> ${money(t.amount)} from the kitty cash<br><span class="hint">Skip this if the kitty carries over to next month.</span>`;
+        else if (t.to === KITTY) what = `<b>${esc(nameOf(t.from))}</b> puts ${money(t.amount)} into the kitty`;
+        else what = `<b>${esc(nameOf(t.from))}</b> pays <b>${esc(nameOf(t.to))}</b>`;
+        return `<div class="tx ${isK ? "kit" : ""}"><span class="what">${what}</span>
+          <span class="row" style="align-items:center;gap:10px">${isK ? "" : `<span class="amt">${money(t.amount)}</span>`}
+          <button class="btn small ghost" type="button" data-act="settle" data-i="${i}">Mark paid</button></span></div>`;
+      }).join("") : `<p class="empty">Everyone is square. Nothing to pay.</p>`;
+
+    // month select
+    const months = [...new Set(S.entries.map((e) => (e.date || "").slice(0, 7)).filter(Boolean))].sort().reverse();
+    if (S.month !== "all" && !months.includes(S.month)) S.month = "all";
+    const mlabel = (ym) => new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+    const msel = $("month");
+    const mhtml = `<option value="all">All months</option>` + months.map((m) => `<option value="${m}">${esc(mlabel(m))}</option>`).join("");
+    if (msel.dataset.h !== mhtml) { msel.innerHTML = mhtml; msel.dataset.h = mhtml; }
+    msel.value = S.month;
+
+    // ledger
+    const list = S.entries.filter((e) => S.month === "all" || (e.date || "").startsWith(S.month))
+      .slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0));
+    const mSpent = list.filter((e) => e.type === "expense").reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    $("month-total").textContent = list.length ? `Spent ${money(mSpent)}` : "";
+    if (!list.length) {
+      $("ledger").innerHTML = `<p class="empty" style="padding:14px 0 4px 56px">${loading ? "Loading…" : "No entries yet. Whatever you add shows up here like a page in your notebook."}</p>`;
+    } else {
+      let h = "", lastDay = null;
+      for (const e of list) {
+        if (e.date !== lastDay) {
+          lastDay = e.date;
+          const d = e.date ? new Date(e.date + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }) : "No date";
+          h += `<div class="day">${esc(d)}</div>`;
+        }
+        let cls = "", badge = "", desc = "", meta = "";
+        if (e.type === "expense") {
+          const n = (e.split || []).length || S.members.length;
+          desc = e.desc || "Expense";
+          meta = `Paid by ${nameOf(e.paidBy)} · ${n === S.members.length ? "split among everyone" : "split " + n + " ways: " + (e.split || []).map(nameOf).join(", ")}`;
+        } else if (e.type === "advance") {
+          cls = "adv"; badge = "Adv"; desc = e.desc || "Advance"; meta = `${nameOf(e.member)} put into the kitty`;
+        } else {
+          cls = "pay"; badge = "Paid";
+          desc = e.from === KITTY ? `Kitty gave ${nameOf(e.to)}` : e.to === KITTY ? `${nameOf(e.from)} topped up the kitty` : `${nameOf(e.from)} paid ${nameOf(e.to)}`;
+          meta = "Settlement";
+        }
+        const conf = S.pendingDel === e.id;
+        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(e.amount)}</span>
+          <button type="button" class="del ${conf ? "confirm" : ""}" data-act="del" data-id="${esc(e.id)}" aria-label="Delete entry">${conf ? "Delete?" : "✕"}</button></div>`;
+      }
+      $("ledger").innerHTML = h;
+    }
+
+    // people
+    const pEl = $("people");
+    const pHTML = S.members.map((m) => `<div class="person"><input type="text" value="${esc(m.name)}" data-pid="${esc(m.id)}" id="p-${esc(m.id)}" maxlength="30" aria-label="Name"><button type="button" class="del ${S.pendingDel === "m:" + m.id ? "confirm" : ""}" data-act="rm" data-id="${esc(m.id)}">${S.pendingDel === "m:" + m.id ? "Remove?" : "Remove"}</button></div>`).join("");
+    if (pEl.dataset.h !== pHTML && !pEl.contains(document.activeElement)) { pEl.innerHTML = pHTML; pEl.dataset.h = pHTML; }
+    $("people-count").textContent = S.members.length ? `${S.members.length} ${S.members.length === 1 ? "person" : "people"}` : "";
+  }
+
+  function pasteValid() { return parseNotebook($("p-text").value).filter((x) => !x.bad); }
+  function renderPastePreview() {
+    const rows = parseNotebook($("p-text").value);
+    const pv = $("p-preview");
+    if (!rows.length) { pv.hidden = true; $("p-submit").textContent = "Add items"; return; }
+    pv.hidden = false;
+    pv.innerHTML = rows.map((r) => r.bad ? `<div class="bad"><span>${esc(r.line)}</span><span>no amount</span></div>` : `<div><span>${esc(r.desc)}</span><span class="num">${money(r.amount)}</span></div>`).join("");
+    const ok = rows.filter((r) => !r.bad);
+    const tot = ok.reduce((s, r) => s + r.amount, 0);
+    $("p-submit").textContent = ok.length ? `Add ${ok.length} item${ok.length === 1 ? "" : "s"} · ${money(tot)}` : "Add items";
+  }
+
+  function flash(t) { const el = $("add-ok"); el.textContent = t; el.hidden = false; clearTimeout(flash.t); flash.t = setTimeout(() => (el.hidden = true), 2500); }
+
+  // ---------- events ----------
+  document.addEventListener("click", async (ev) => {
+    if (ev.target.closest("#status")) { refresh(); return; }
+    const tab = ev.target.closest("[data-tab]");
+    if (tab) { S.tab = tab.dataset.tab; render(); return; }
+    const chip = ev.target.closest("[data-g]");
+    if (chip) { toggleChip(chip.dataset.g, chip.dataset.id); return; }
+    const a = ev.target.closest("[data-act]");
+    if (!a) return;
+    if (a.dataset.act === "del") {
+      const id = a.dataset.id;
+      if (S.pendingDel === id) { S.pendingDel = null; await deleteEntry(id); }
+      else { S.pendingDel = id; render(); setTimeout(() => { if (S.pendingDel === id) { S.pendingDel = null; render(); } }, 4000); }
+    } else if (a.dataset.act === "rm") {
+      const id = a.dataset.id;
+      const used = S.entries.some((e) => e.paidBy === id || e.member === id || e.from === id || e.to === id || (e.split || []).includes(id));
+      if (used) { $("people-err").textContent = `${nameOf(id)} is in the ledger already. Delete their entries first, or keep them until you settle up.`; return; }
+      $("people-err").textContent = "";
+      const key = "m:" + id;
+      if (S.pendingDel === key) { S.pendingDel = null; saveMembers(S.members.filter((m) => m.id !== id)); }
+      else { S.pendingDel = key; render(); setTimeout(() => { if (S.pendingDel === key) { S.pendingDel = null; render(); } }, 4000); }
+    } else if (a.dataset.act === "settle") {
+      const t = S._tx[+a.dataset.i]; if (!t) return;
+      a.disabled = true;
+      if (await addEntries([{ type: "payment", from: t.from, to: t.to, amount: t.amount, desc: "Settled up", date: today(), createdAt: Date.now() }])) flash("Payment recorded.");
+    }
+  });
+
+  $("e-amount").addEventListener("input", render);
+  $("p-text").addEventListener("input", render);
+  $("month").addEventListener("change", (e) => { S.month = e.target.value; render(); });
+
+  $("f-expense").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const amount = parseFloat($("e-amount").value.replace(",", "."));
+    if (!(amount > 0)) { $("e-err").textContent = "Enter the amount you spent, like 250."; return; }
+    if (!S.exp.paidBy) { $("e-err").textContent = "Choose who paid."; return; }
+    $("e-err").textContent = "";
+    const entry = { type: "expense", amount: r2(amount), desc: $("e-desc").value.trim() || "Shopping", paidBy: S.exp.paidBy, split: S.exp.split || allIds(), date: $("e-date").value || today(), createdAt: Date.now() };
+    $("e-amount").value = ""; $("e-desc").value = "";
+    if (await addEntries([entry])) { flash("Expense added."); }
+  });
+
+  $("f-advance").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const amount = parseFloat($("a-amount").value.replace(",", "."));
+    if (!(amount > 0)) { $("a-err").textContent = "Enter the advance amount, like 3000."; return; }
+    if (!S.adv.who) { $("a-err").textContent = "Choose who gave the advance."; return; }
+    $("a-err").textContent = "";
+    const entry = { type: "advance", amount: r2(amount), member: S.adv.who, desc: $("a-note").value.trim() || "Advance", date: $("a-date").value || today(), createdAt: Date.now() };
+    $("a-amount").value = ""; $("a-note").value = "";
+    if (await addEntries([entry])) flash("Advance added to the kitty.");
+  });
+
+  $("f-paste").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const rows = pasteValid();
+    if (!rows.length) { $("p-err").textContent = "Each line needs an amount, like \"Milk 60\"."; return; }
+    if (!S.paste.paidBy) { $("p-err").textContent = "Choose who paid."; return; }
+    $("p-err").textContent = "";
+    const date = $("p-date").value || today();
+    const split = S.paste.split || allIds();
+    const base = Date.now();
+    const keep = $("p-text").value;
+    $("p-text").value = "";
+    const ok = await addEntries(rows.map((r, i) => ({ type: "expense", amount: r2(r.amount), desc: r.desc, paidBy: S.paste.paidBy, split, date, createdAt: base + i })));
+    if (ok) flash(`${rows.length} item${rows.length === 1 ? "" : "s"} added.`); else { $("p-text").value = keep; render(); }
+  });
+
+  $("f-person").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const name = $("new-person").value.trim();
+    if (!name) return;
+    if (S.members.some((m) => m.name.toLowerCase() === name.toLowerCase())) { $("people-err").textContent = `${name} is already in the list.`; return; }
+    $("people-err").textContent = "";
+    $("new-person").value = "";
+    saveMembers([...S.members, { id: "m" + uid(), name }]);
+  });
+
+  $("people").addEventListener("change", (ev) => {
+    const inp = ev.target.closest("[data-pid]"); if (!inp) return;
+    const name = inp.value.trim();
+    if (!name) { inp.value = nameOf(inp.dataset.pid); return; }
+    saveMembers(S.members.map((m) => (m.id === inp.dataset.pid ? { ...m, name } : m)));
+  });
+  $("people").addEventListener("focusout", () => setTimeout(render, 0));
+
+  // ---------- start ----------
+  ["e-date", "a-date", "p-date"].forEach((id) => ($(id).value = today()));
+  if (S.mode === "demo") {
+    try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.entries = d.entries || []; } } catch {}
+    render();
+  } else {
+    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.entries = c.entries || []; S.lastSync = c.at || 0; } } catch {}
+    render();
+    refresh();
+    setInterval(() => { if (document.visibilityState === "visible" && !S.busy) refresh(); else render(); }, POLL_MS);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refresh(); });
+  }
+})();

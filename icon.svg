@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#2747c9"/>
+  <rect x="120" y="96" width="272" height="320" rx="28" fill="#ffffff"/>
+  <line x1="172" y1="96" x2="172" y2="416" stroke="#e0605a" stroke-width="8"/>
+  <g stroke="#cfdaee" stroke-width="6">
+    <line x1="120" y1="176" x2="392" y2="176"/>
+    <line x1="120" y1="240" x2="392" y2="240"/>
+    <line x1="120" y1="304" x2="392" y2="304"/>
+    <line x1="120" y1="368" x2="392" y2="368"/>
+  </g>
+  <text x="290" y="290" font-family="Arial, Helvetica, sans-serif" font-size="150" font-weight="700" fill="#2747c9" text-anchor="middle">₹</text>
+</svg>
