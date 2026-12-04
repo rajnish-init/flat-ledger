@@ -72,11 +72,11 @@ h2 { font-size: 1.15rem; font-weight: 600; }
 .dot.live { background: var(--good); box-shadow: 0 0 0 3px var(--good-soft); }
 .banner { background: var(--warn-soft); border: 1px solid var(--line); border-radius: var(--r); padding: 10px 14px; margin-bottom: 16px; font-size: 0.92rem; }
 
-.grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); grid-template-areas: "bal add" "settle add" "ledger people"; align-items: start; }
+.grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); grid-template-areas: "add bal" "add settle" "people ledger"; align-items: start; }
 .area-balances { grid-area: bal; } .area-add { grid-area: add; } .area-settle { grid-area: settle; }
 .area-ledger { grid-area: ledger; } .area-people { grid-area: people; }
 @media (max-width: 860px) {
-  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "bal" "add" "settle" "ledger" "people"; }
+  .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "add" "bal" "settle" "ledger" "people"; }
 }
 .card { background: var(--sheet); border: 1px solid var(--line); border-radius: var(--r); padding: 18px; min-width: 0; }
 .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
