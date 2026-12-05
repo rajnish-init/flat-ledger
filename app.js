@@ -76,6 +76,10 @@
   }
   function failed(err, during, retry) {
     if (err && err.code === "pin") { showGate(pin ? "That PIN didn't work. Ask whoever set up the ledger." : ""); return; }
+    if (err && err.code === "not_receiver") {
+      showBanner("Only the person who received the money can confirm it. Check that \"You:\" at the top shows the right name.");
+      return;
+    }
     if (err && err.code === "admin") {
       const wasWrong = !!adminPin;
       forgetAdmin();
@@ -107,7 +111,8 @@
   }
   const addEntries = (list) => {
     const now = Date.now() + S.serverOffset; // the server stamps the real time; this keeps the 15-minute window right meanwhile
-    const withIds = list.map((e, i) => ({ id: uid(), ...e, createdAt: now + i }));
+    const withIds = list.map((e, i) => ({ id: uid(), ...e, createdAt: now + i,
+      status: e.type === "payment" && e.from !== KITTY && e.to !== KITTY && S.mode !== "demo" ? "pending" : "" }));
     return write({ action: "add", entries: withIds }, () => { S.entries = S.entries.concat(withIds); });
   };
   const deleteEntry = (id) => write({ action: "delete", id }, () => {
@@ -119,6 +124,15 @@
     const e = S.deleted.find((x) => x.id === id);
     S.deleted = S.deleted.filter((x) => x.id !== id);
     if (e) S.entries = S.entries.concat([{ ...e, deletedAt: 0, deletedBy: "" }]);
+  });
+  const confirmPayment = (id, decision) => write({ action: "confirm", id, decision }, () => {
+    const e = S.entries.find((x) => x.id === id); if (!e) return;
+    if (decision === "reject") {
+      S.entries = S.entries.filter((x) => x.id !== id);
+      S.deleted = [{ ...e, status: "rejected", deletedAt: Date.now() + S.serverOffset, deletedBy: me }, ...S.deleted];
+    } else {
+      S.entries = S.entries.map((x) => (x.id === id ? { ...x, status: "confirmed" } : x));
+    }
   });
   const saveMembers = (members) => write({ action: "saveMembers", members }, () => { S.members = members; });
 
@@ -192,7 +206,8 @@
   const nameOf = (id) => id === KITTY ? "Kitty" : (S.members.find((m) => m.id === id)?.name || "Removed person");
   const allIds = () => S.members.map((m) => m.id);
 
-  function compute() {
+  const isPending = (e) => e.type === "payment" && e.status === "pending";
+  function compute(includePending) {
     const b = {};
     S.members.forEach((m) => (b[m.id] = { adv: 0, paid: 0, share: 0, sent: 0, recv: 0 }));
     let kittyIn = 0, kittyOut = 0, spent = 0;
@@ -209,6 +224,7 @@
         kittyIn += amt;
         if (b[e.member]) b[e.member].adv += amt;
       } else if (e.type === "payment") {
+        if (isPending(e) && !includePending) continue;
         if (e.from === KITTY) kittyOut += amt; else if (b[e.from]) b[e.from].sent += amt;
         if (e.to === KITTY) kittyIn += amt; else if (b[e.to]) b[e.to].recv += amt;
       }
@@ -296,7 +312,11 @@
   }
 
   const LOCK_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
-  const ACTION_CLASS = { Added: "add", Deleted: "del", Restored: "res", "Added flatmate": "add", "Removed flatmate": "del", "Renamed flatmate": "res" };
+  const ACTION_CLASS = {
+    Added: "add", "Expense added": "add", "Advance added": "add", "Added flatmate": "add",
+    "Marked paid": "wait", "Payment confirmed": "add", "Payment rejected": "del",
+    Deleted: "del", "Removed flatmate": "del", Restored: "res", "Renamed flatmate": "res",
+  };
 
   function renderActivity() {
     const card = $("activity");
@@ -314,7 +334,7 @@
     if (S.actOpen && S.actTab === "deleted") {
       h = S.deleted.length ? S.deleted.slice(0, 30).map((e) => {
         const what = e.type === "expense" ? (e.desc || "Expense") : e.type === "advance" ? `Advance from ${nameOf(e.member)}` : `${nameOf(e.from)} → ${nameOf(e.to)}`;
-        return `<div class="act-row"><span class="act-tag del">Deleted</span><span class="act-what"><b>${esc(what)}</b> ${money(e.amount)}<span class="meta">by ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
+        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(e.amount)}<span class="meta">${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
           <button type="button" class="btn small ghost" data-act="restore" data-id="${esc(e.id)}">Restore</button></div>`;
       }).join("") : `<p class="empty">Nothing deleted. Deleted entries show up here so they can be restored.</p>`;
     } else if (!connected) {
@@ -398,10 +418,16 @@
     ["e-submit", "a-submit", "p-submit"].forEach((id) => ($(id).disabled = lock || (id === "p-submit" && !pasteValid().length)));
 
     // settle
-    const tx = noPeople ? [] : settle(c);
+    const tx = noPeople ? [] : settle(compute(true));
     S._tx = tx;
-    $("settle").innerHTML = noPeople ? `<p class="empty">Nothing to settle yet.</p>` :
-      tx.length ? tx.map((t, i) => {
+    const pending = S.entries.filter(isPending);
+    const canConfirm = (p) => p.to === me || !!adminPin;
+    const pendingHTML = pending.map((p) => `<div class="tx wait"><span class="what"><b>${esc(nameOf(p.from))}</b> paid <b>${esc(nameOf(p.to))}</b> ${money(p.amount)}<br><span class="hint">Waiting for ${esc(nameOf(p.to))} to confirm</span></span>
+      <span class="row" style="align-items:center;gap:8px">${canConfirm(p)
+        ? `<button class="btn small" type="button" data-act="confirm" data-id="${esc(p.id)}">Got it</button><button class="btn small ghost" type="button" data-act="reject" data-id="${esc(p.id)}">Not received</button>`
+        : `<span class="pill-wait">Pending</span>`}</span></div>`).join("");
+    $("settle").innerHTML = noPeople ? `<p class="empty">Nothing to settle yet.</p>` : pendingHTML +
+      (tx.length ? tx.map((t, i) => {
         const isK = t.from === KITTY || t.to === KITTY;
         let what;
         if (t.from === KITTY) what = `Give <b>${esc(nameOf(t.to))}</b> ${money(t.amount)} from the kitty cash<br><span class="hint">Skip this if the kitty carries over to next month.</span>`;
@@ -410,7 +436,13 @@
         return `<div class="tx ${isK ? "kit" : ""}"><span class="what">${what}</span>
           <span class="row" style="align-items:center;gap:10px">${isK ? "" : `<span class="amt">${money(t.amount)}</span>`}
           <button class="btn small ghost" type="button" data-act="settle" data-i="${i}">Mark paid</button></span></div>`;
-      }).join("") : `<p class="empty">Everyone is square. Nothing to pay.</p>`;
+      }).join("") : (pending.length ? "" : `<p class="empty">Everyone is square. Nothing to pay.</p>`));
+
+    // payments waiting for THIS phone's owner: ask at the top of the page
+    const mine = pending.filter((p) => p.to === me);
+    $("confirm-card").hidden = !mine.length;
+    $("confirm-list").innerHTML = mine.map((p) => `<div class="act-row"><span class="act-what"><b>${esc(nameOf(p.from))}</b> marked <b>${money(p.amount)}</b> as paid to you. Did you get it?<span class="meta">${esc(ago(p.createdAt, true))}</span></span>
+      <span class="row" style="gap:8px"><button class="btn small" type="button" data-act="confirm" data-id="${esc(p.id)}">Yes, got it</button><button class="btn small ghost" type="button" data-act="reject" data-id="${esc(p.id)}">No</button></span></div>`).join("");
 
     // month select
     const months = [...new Set(S.entries.map((e) => (e.date || "").slice(0, 7)).filter(Boolean))].sort().reverse();
@@ -449,7 +481,8 @@
         } else {
           cls = "pay"; badge = "Paid";
           desc = e.from === KITTY ? `Kitty gave ${nameOf(e.to)}` : e.to === KITTY ? `${nameOf(e.from)} topped up the kitty` : `${nameOf(e.from)} paid ${nameOf(e.to)}`;
-          meta = "Settlement";
+          meta = isPending(e) ? `Waiting for ${nameOf(e.to)} to confirm · not counted yet` : "Settlement";
+          if (isPending(e)) cls += " pending";
         }
         const conf = S.pendingDel === e.id;
         const locked = isOld(e) && needsAdmin();
@@ -495,6 +528,12 @@
     if (at) { S.actTab = at.dataset.atab; render(); return; }
     const a = ev.target.closest("[data-act]");
     if (!a) return;
+    if (a.dataset.act === "confirm" || a.dataset.act === "reject") {
+      a.disabled = true;
+      const yes = a.dataset.act === "confirm";
+      if (await confirmPayment(a.dataset.id, yes ? "confirm" : "reject")) flash(yes ? "Payment confirmed." : "Marked as not received.");
+      return;
+    }
     if (a.dataset.act === "restore") {
       a.disabled = true;
       if (await restoreEntry(a.dataset.id)) flash("Entry restored.");
@@ -521,7 +560,9 @@
     } else if (a.dataset.act === "settle") {
       const t = S._tx[+a.dataset.i]; if (!t) return;
       a.disabled = true;
-      if (await addEntries([{ type: "payment", from: t.from, to: t.to, amount: t.amount, desc: "Settled up", date: today(), createdAt: Date.now() }])) flash("Payment recorded.");
+      const needsOk = t.from !== KITTY && t.to !== KITTY && S.mode !== "demo";
+      if (await addEntries([{ type: "payment", from: t.from, to: t.to, amount: t.amount, desc: "Settled up", date: today(), createdAt: Date.now() }]))
+        flash(needsOk ? `Sent to ${nameOf(t.to)} to confirm.` : "Payment recorded.");
     }
   });
 

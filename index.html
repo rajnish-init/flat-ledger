@@ -203,6 +203,12 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 .act-tag.add { background: var(--good-soft); color: var(--good); }
 .act-tag.del { background: var(--bad-soft); color: var(--bad); }
 .act-tag.res { background: var(--accent-soft); color: var(--accent); }
+.act-tag.wait { background: var(--warn-soft); color: var(--ink); }
+.confirm-card { margin-bottom: 16px; padding-block: 12px; border: 2px solid var(--accent); }
+.confirm-card .sec-head { margin-bottom: 6px; }
+.tx.wait { border-style: dashed; border-color: var(--accent); }
+.pill-wait { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 4px 10px; border-radius: 999px; background: var(--warn-soft); }
+.ent.pending .amt { color: var(--muted); text-decoration: underline dotted; }
 .del.locked { color: var(--muted); opacity: 0.7; display: inline-flex; align-items: center; }
 </style>
 </head>
@@ -220,6 +226,11 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
   </header>
   <div class="banner" id="banner" hidden></div>
   <div class="banner demo-note" id="demo-note" hidden><b>Demo mode.</b> This copy isn't connected to your Google Sheet yet, so entries are saved on this device only. Add your web app URL to <code>config.js</code> to share it with the flat.</div>
+
+  <section class="card confirm-card" id="confirm-card" aria-label="Payments to confirm" hidden>
+    <div class="sec-head"><h2>Did you get this money?</h2><span class="sub">It counts in the balances once you confirm</span></div>
+    <div id="confirm-list"></div>
+  </section>
 
   <section class="card activity-card" aria-label="Latest activity">
     <div class="sec-head">

@@ -40,6 +40,7 @@ window.FLAT_LEDGER_API = "https://script.google.com/macros/s/AKfy..../exec";
 - **15-minute rule:** anyone can delete an entry within 15 minutes of adding it, to fix typos. After that the entry shows a lock, and deleting it needs the admin PIN. Removing a flatmate always needs the admin PIN.
 - **Nothing is really deleted:** deleted entries go to **Latest activity → See all → Recently deleted**, where anyone can **Restore** them. In the Sheet they stay in the Entries tab with `deletedAt` and `deletedBy` filled in.
 - **Who did what:** each phone picks its owner's name once. Every add, delete, restore and flatmate change is listed under **Latest activity** at the top of the app, and in the **Log** tab of the Sheet. This works on trust: it isn't a login.
+- **Settling up needs both sides:** when A taps **Mark paid** for "A pays B", the payment waits for B. B's phone shows "Did you get this money?" at the top. It only counts in the balances after B taps **Yes, got it**. If B taps **No**, it's cancelled and shows as rejected in the activity. Payments to or from the kitty don't need confirming. With the admin PIN unlocked, you can confirm on someone's behalf.
 - **Last resort:** in the Sheet, use **File → Version history** to go back to any earlier state.
 
 ## Good to know

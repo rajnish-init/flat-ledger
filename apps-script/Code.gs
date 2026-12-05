@@ -12,7 +12,7 @@ const ADMIN_PIN = "";
 const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry within 15 minutes
 
 const MEMBER_COLS = ["id", "name"];
-const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy"];
+const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status"];
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
 const TYPES = ["expense", "advance", "payment"];
 
@@ -35,6 +35,7 @@ function doPost(e) {
     if (req.action === "add") addEntries_(req.entries || [], by);
     else if (req.action === "delete") err = deleteEntry_(String(req.id || ""), by, isAdmin);
     else if (req.action === "restore") restoreEntry_(String(req.id || ""), by);
+    else if (req.action === "confirm") err = confirmPayment_(String(req.id || ""), req.decision === "reject" ? "rejected" : "confirmed", by, isAdmin);
     else if (req.action === "saveMembers") err = saveMembers_(req.members || [], by, isAdmin);
     else if (req.action === "checkAdmin") err = isAdmin ? null : "admin";
     else if (req.action !== "get") err = "bad_action";
@@ -103,7 +104,9 @@ function money_(n) { return "₹" + (Math.round(Number(n) * 100) / 100); }
 function describe_(e, members) {
   if (e.type === "expense") return (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy);
   if (e.type === "advance") return "Advance " + money_(e.amount) + " from " + nameOf_(members, e.member);
-  return "Payment " + money_(e.amount) + " · " + nameOf_(members, e.from) + " → " + nameOf_(members, e.to);
+  if (e.from === "kitty") return "Kitty gave " + nameOf_(members, e.to) + " " + money_(e.amount);
+  if (e.to === "kitty") return nameOf_(members, e.from) + " put " + money_(e.amount) + " into the kitty";
+  return nameOf_(members, e.from) + " paid " + nameOf_(members, e.to) + " " + money_(e.amount);
 }
 
 function log_(by, action, details, entryId) {
@@ -120,6 +123,7 @@ function entryFromRow_(e) {
     member: String(e.member || ""), from: String(e.from || ""), to: String(e.to || ""),
     createdAt: Number(e.createdAt) || 0,
     deletedAt: Number(e.deletedAt) || 0, deletedBy: String(e.deletedBy || ""),
+    status: String(e.status || ""),
   };
 }
 
@@ -165,13 +169,18 @@ function addEntries_(list, by) {
       clean_(e.id, 40) || Utilities.getUuid(), e.type, clean_(e.date, 10), Math.round(Number(e.amount) * 100) / 100,
       clean_(e.desc), clean_(e.paidBy, 40), (Array.isArray(e.split) ? e.split : []).map(function (x) { return clean_(x, 40); }).join(","),
       clean_(e.member, 40), clean_(e.from, 40), clean_(e.to, 40), now + i, "", "",
+      (e.type === "payment" && e.from && e.to && e.from !== "kitty" && e.to !== "kitty") ? "pending" : "",
     ];
   });
   const sh = sheet_("Entries", ENTRY_COLS);
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, ENTRY_COLS.length).setValues(rows);
   const members = members_();
   rows.forEach(function (r) {
-    log_(by, "Added", describe_(entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], member: r[7], from: r[8], to: r[9] }), members), r[0]);
+    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], member: r[7], from: r[8], to: r[9], status: r[13] });
+    let action = e.type === "expense" ? "Expense added" : e.type === "advance" ? "Advance added" : "Marked paid";
+    let details = describe_(e, members);
+    if (e.status === "pending") details += " · waiting for " + nameOf_(members, e.to) + " to confirm";
+    log_(by, action, details, r[0]);
   });
 }
 
@@ -191,6 +200,7 @@ function restoreEntry_(id, by) {
   if (!f || !f.row.deletedAt) return;
   const col = ENTRY_COLS.indexOf("deletedAt") + 1;
   f.sh.getRange(f.row._row, col, 1, 2).setValues([["", ""]]);
+  if (f.row.status === "rejected") f.sh.getRange(f.row._row, ENTRY_COLS.indexOf("status") + 1).setValue("pending");
   log_(by, "Restored", describe_(entryFromRow_(f.row), members_()), id);
 }
 
@@ -214,5 +224,22 @@ function saveMembers_(list, by, isAdmin) {
     else if (old.name !== m.name) log_(by, "Renamed flatmate", old.name + " → " + m.name, "");
   });
   removed.forEach(function (m) { log_(by, "Removed flatmate", m.name, ""); });
+  return null;
+}
+
+/** The receiver (or the admin) confirms or rejects a payment someone marked as paid. */
+function confirmPayment_(id, decision, by, isAdmin) {
+  const f = findEntry_(id);
+  if (!f || f.row.type !== "payment" || f.row.status !== "pending" || f.row.deletedAt) return null; // already handled
+  if (String(f.row.to) !== by && !isAdmin) return "not_receiver";
+  const members = members_();
+  const e = entryFromRow_(f.row);
+  f.sh.getRange(f.row._row, ENTRY_COLS.indexOf("status") + 1).setValue(decision);
+  if (decision === "rejected") {
+    f.sh.getRange(f.row._row, ENTRY_COLS.indexOf("deletedAt") + 1, 1, 2).setValues([[Date.now(), by]]);
+    log_(by, "Payment rejected", nameOf_(members, e.to) + " didn't get " + money_(e.amount) + " from " + nameOf_(members, e.from), id);
+  } else {
+    log_(by, "Payment confirmed", nameOf_(members, e.to) + " got " + money_(e.amount) + " from " + nameOf_(members, e.from), id);
+  }
   return null;
 }
