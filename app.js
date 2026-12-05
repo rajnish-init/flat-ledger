@@ -471,11 +471,15 @@
           const d = e.date ? new Date(e.date + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }) : "No date";
           h += `<div class="day">${esc(d)}</div>`;
         }
-        let cls = "", badge = "", desc = "", meta = "";
+        let cls = "", badge = "", desc = "", meta = "", tag = "";
         if (e.type === "expense") {
-          const n = (e.split || []).length || S.members.length;
+          const ids = allIds();
+          let split = (e.split || []).filter((id) => ids.includes(id));
+          if (!split.length) split = ids;
+          const left = ids.filter((id) => !split.includes(id));
           desc = e.desc || "Expense";
-          meta = `Paid by ${nameOf(e.paidBy)} · ${n === S.members.length ? "split among everyone" : "split " + n + " ways: " + (e.split || []).map(nameOf).join(", ")}`;
+          if (left.length) tag = ` <span class="excl">(excl. ${esc(left.map(nameOf).join(", "))})</span>`;
+          meta = `Paid by ${nameOf(e.paidBy)} · ${left.length ? `split ${split.length} ways · ${money(e.amount / split.length)} each` : `split among all ${split.length} · ${money(e.amount / (split.length || 1))} each`}`;
         } else if (e.type === "advance") {
           cls = "adv"; badge = "Adv"; desc = e.desc || "Advance"; meta = `${nameOf(e.member)} put into the kitty`;
         } else {
@@ -489,7 +493,7 @@
         const btn = locked
           ? `<button type="button" class="del locked" data-act="del" data-id="${esc(e.id)}" aria-label="Locked. Deleting needs the admin PIN" title="Older than 15 minutes. Needs the admin PIN to delete">${LOCK_SVG}</button>`
           : `<button type="button" class="del ${conf ? "confirm" : ""}" data-act="del" data-id="${esc(e.id)}" aria-label="Delete entry">${conf ? "Delete?" : "✕"}</button>`;
-        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(e.amount)}</span>${btn}</div>`;
+        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}${tag}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(e.amount)}</span>${btn}</div>`;
       }
       $("ledger").innerHTML = h;
     }
