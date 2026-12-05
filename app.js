@@ -327,6 +327,13 @@
   }
   const exclPill = (names) => names.length ? ` <span class="excl">(excl. ${esc(names.join(", "))})</span>` : "";
 
+  // Older log rows may lack an entry id: match "Milk ₹36 · paid by Rajnish" to an expense instead.
+  function guessEntry(details) {
+    const d = String(details || "");
+    return [...S.entries, ...S.deleted].find((e) => e.type === "expense" &&
+      d.startsWith(`${e.desc || "Expense"} ₹${Math.round(e.amount * 100) / 100} · paid by ${nameOf(e.paidBy)}`));
+  }
+
   function renderActivity() {
     const card = $("activity");
     const connected = S.mode !== "demo";
@@ -352,7 +359,7 @@
       h = `<p class="empty">No changes yet. Every entry added or removed will show here, with who did it.</p>`;
     } else {
       const byId = new Map([...S.entries, ...S.deleted].map((e) => [e.id, e]));
-      h = logs.slice(0, showN).map((l) => `<div class="act-row"><span class="act-tag ${ACTION_CLASS[l.action] || ""}">${esc(l.action)}</span><span class="act-what">${esc(String(l.details || "").replace(/ · excluding .*$/, ""))}${exclPill(excludedOf(byId.get(l.entryId)))}<span class="meta">${esc(l.who || "Someone")} · ${esc(ago(l.time, true))}</span></span></div>`).join("");
+      h = logs.slice(0, showN).map((l) => `<div class="act-row"><span class="act-tag ${ACTION_CLASS[l.action] || ""}">${esc(l.action)}</span><span class="act-what">${esc(String(l.details || "").replace(/ · excluding .*$/, ""))}${exclPill(excludedOf(byId.get(l.entryId) || guessEntry(l.details)))}<span class="meta">${esc(l.who || "Someone")} · ${esc(ago(l.time, true))}</span></span></div>`).join("");
     }
     card.innerHTML = h;
   }
