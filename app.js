@@ -318,6 +318,15 @@
     Deleted: "del", "Removed flatmate": "del", Restored: "res", "Renamed flatmate": "res",
   };
 
+  // Names of flatmates left out of an expense's split ([] when split among everyone).
+  function excludedOf(e) {
+    if (!e || e.type !== "expense") return [];
+    const ids = allIds();
+    const split = (e.split || []).filter((id) => ids.includes(id));
+    return split.length ? ids.filter((id) => !split.includes(id)).map(nameOf) : [];
+  }
+  const exclPill = (names) => names.length ? ` <span class="excl">(excl. ${esc(names.join(", "))})</span>` : "";
+
   function renderActivity() {
     const card = $("activity");
     const connected = S.mode !== "demo";
@@ -334,7 +343,7 @@
     if (S.actOpen && S.actTab === "deleted") {
       h = S.deleted.length ? S.deleted.slice(0, 30).map((e) => {
         const what = e.type === "expense" ? (e.desc || "Expense") : e.type === "advance" ? `Advance from ${nameOf(e.member)}` : `${nameOf(e.from)} → ${nameOf(e.to)}`;
-        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(e.amount)}<span class="meta">${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
+        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(e.amount)}${exclPill(excludedOf(e))}<span class="meta">${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
           <button type="button" class="btn small ghost" data-act="restore" data-id="${esc(e.id)}">Restore</button></div>`;
       }).join("") : `<p class="empty">Nothing deleted. Deleted entries show up here so they can be restored.</p>`;
     } else if (!connected) {
@@ -342,7 +351,8 @@
     } else if (!logs.length) {
       h = `<p class="empty">No changes yet. Every entry added or removed will show here, with who did it.</p>`;
     } else {
-      h = logs.slice(0, showN).map((l) => `<div class="act-row"><span class="act-tag ${ACTION_CLASS[l.action] || ""}">${esc(l.action)}</span><span class="act-what">${esc(l.details)}<span class="meta">${esc(l.who || "Someone")} · ${esc(ago(l.time, true))}</span></span></div>`).join("");
+      const byId = new Map([...S.entries, ...S.deleted].map((e) => [e.id, e]));
+      h = logs.slice(0, showN).map((l) => `<div class="act-row"><span class="act-tag ${ACTION_CLASS[l.action] || ""}">${esc(l.action)}</span><span class="act-what">${esc(String(l.details || "").replace(/ · excluding .*$/, ""))}${exclPill(excludedOf(byId.get(l.entryId)))}<span class="meta">${esc(l.who || "Someone")} · ${esc(ago(l.time, true))}</span></span></div>`).join("");
     }
     card.innerHTML = h;
   }
@@ -476,9 +486,9 @@
           const ids = allIds();
           let split = (e.split || []).filter((id) => ids.includes(id));
           if (!split.length) split = ids;
-          const left = ids.filter((id) => !split.includes(id));
+          const left = excludedOf(e);
           desc = e.desc || "Expense";
-          if (left.length) tag = ` <span class="excl">(excl. ${esc(left.map(nameOf).join(", "))})</span>`;
+          tag = exclPill(left);
           meta = `Paid by ${nameOf(e.paidBy)} · ${left.length ? `split ${split.length} ways · ${money(e.amount / split.length)} each` : `split among all ${split.length} · ${money(e.amount / (split.length || 1))} each`}`;
         } else if (e.type === "advance") {
           cls = "adv"; badge = "Adv"; desc = e.desc || "Advance"; meta = `${nameOf(e.member)} put into the kitty`;
