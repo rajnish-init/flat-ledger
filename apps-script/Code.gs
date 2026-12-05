@@ -1,15 +1,19 @@
 /**
  * Flat Ledger backend — paste this whole file into Extensions → Apps Script
- * of your Google Sheet, then Deploy → New deployment → Web app
- * (Execute as: Me, Who has access: Anyone).
+ * of your Google Sheet, then Deploy (see README.md).
  *
- * Optional: set a flat PIN below. Everyone types it once on their phone.
- * Leave it as "" for no PIN.
+ * FLAT_PIN:  everyone types it once per phone. "" = no PIN.
+ * ADMIN_PIN: only you. Needed to delete entries older than 15 minutes
+ *            and to remove a flatmate. "" = nobody can do those from the app.
  */
 const FLAT_PIN = "";
+const ADMIN_PIN = "";
+
+const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry within 15 minutes
 
 const MEMBER_COLS = ["id", "name"];
-const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt"];
+const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy"];
+const LOG_COLS = ["time", "who", "action", "details", "entryId"];
 const TYPES = ["expense", "advance", "payment"];
 
 function doGet() {
@@ -21,23 +25,30 @@ function doPost(e) {
   try { req = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: "bad_request" }); }
   if (FLAT_PIN && String(req.pin || "") !== String(FLAT_PIN)) return json_({ ok: false, error: "pin" });
 
+  const isAdmin = !!ADMIN_PIN && String(req.adminPin || "") === String(ADMIN_PIN);
+  const by = clean_(req.by, 40);
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(15000);
-    if (req.action === "add") addEntries_(req.entries || []);
-    else if (req.action === "delete") deleteEntry_(String(req.id || ""));
-    else if (req.action === "saveMembers") saveMembers_(req.members || []);
-    else if (req.action !== "get") return json_({ ok: false, error: "bad_action" });
-    return json_({ ok: true, ...readAll_() });
-  } catch (err) {
-    return json_({ ok: false, error: "server", message: String(err) });
+    let err = null;
+    if (req.action === "add") addEntries_(req.entries || [], by);
+    else if (req.action === "delete") err = deleteEntry_(String(req.id || ""), by, isAdmin);
+    else if (req.action === "restore") restoreEntry_(String(req.id || ""), by);
+    else if (req.action === "saveMembers") err = saveMembers_(req.members || [], by, isAdmin);
+    else if (req.action === "checkAdmin") err = isAdmin ? null : "admin";
+    else if (req.action !== "get") err = "bad_action";
+    if (err) return json_({ ok: false, error: err });
+    return json_({ ok: true, admin: isAdmin, ...readAll_() });
+  } catch (ex) {
+    return json_({ ok: false, error: "server", message: String(ex) });
   } finally {
     try { lock.releaseLock(); } catch (e2) {}
   }
 }
 
-/** Optional: run once from the editor to create the two tabs. */
-function setup() { sheet_("Members", MEMBER_COLS); sheet_("Entries", ENTRY_COLS); }
+/** Optional: run once from the editor to create the tabs. */
+function setup() { sheet_("Members", MEMBER_COLS); sheet_("Entries", ENTRY_COLS); sheet_("Log", LOG_COLS); }
 
 // ---------- helpers ----------
 function json_(obj) {
@@ -49,9 +60,13 @@ function sheet_(name, headers) {
   let sh = ss.getSheetByName(name);
   if (!sh) {
     sh = ss.insertSheet(name);
-    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
     sh.setFrozenRows(1);
     if (name === "Entries") sh.getRange("C:C").setNumberFormat("@"); // keep dates as plain text
+  }
+  // Write any missing header cells (also upgrades sheets made by an older version).
+  const have = sh.getRange(1, 1, 1, headers.length).getValues()[0];
+  if (headers.some(function (h, i) { return have[i] !== h; })) {
+    sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
   }
   return sh;
 }
@@ -60,68 +75,144 @@ function rows_(sh, cols) {
   const last = sh.getLastRow();
   if (last < 2) return [];
   const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
-  return sh.getRange(2, 1, last - 1, cols.length).getValues().map(function (r) {
-    const o = {};
-    cols.forEach(function (c, i) {
-      let v = r[i];
-      if (v instanceof Date) v = Utilities.formatDate(v, tz, "yyyy-MM-dd");
+  return sh.getRange(2, 1, last - 1, cols.length).getValues().map(function (r, i) {
+    const o = { _row: i + 2 };
+    cols.forEach(function (c, j) {
+      let v = r[j];
+      if (v instanceof Date) v = c === "date" ? Utilities.formatDate(v, tz, "yyyy-MM-dd") : v.getTime();
       o[c] = v;
     });
     return o;
-  }).filter(function (o) { return o.id !== "" && o.id != null; });
+  });
+}
+
+function members_() {
+  return rows_(sheet_("Members", MEMBER_COLS), MEMBER_COLS)
+    .filter(function (m) { return m.id !== "" && m.id != null; })
+    .map(function (m) { return { id: String(m.id), name: String(m.name) }; });
+}
+
+function nameOf_(members, id) {
+  if (id === "kitty") return "Kitty";
+  for (let i = 0; i < members.length; i++) if (members[i].id === id) return members[i].name;
+  return id ? "Unknown" : "";
+}
+
+function money_(n) { return "₹" + (Math.round(Number(n) * 100) / 100); }
+
+function describe_(e, members) {
+  if (e.type === "expense") return (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy);
+  if (e.type === "advance") return "Advance " + money_(e.amount) + " from " + nameOf_(members, e.member);
+  return "Payment " + money_(e.amount) + " · " + nameOf_(members, e.from) + " → " + nameOf_(members, e.to);
+}
+
+function log_(by, action, details, entryId) {
+  const sh = sheet_("Log", LOG_COLS);
+  const who = by ? nameOf_(members_(), by) : "Someone";
+  sh.appendRow([new Date(), who, action, details, entryId || ""]);
+}
+
+function entryFromRow_(e) {
+  return {
+    id: String(e.id), type: String(e.type), date: String(e.date), amount: Number(e.amount) || 0,
+    desc: String(e.desc || ""), paidBy: String(e.paidBy || ""),
+    split: String(e.split || "").split(",").filter(String),
+    member: String(e.member || ""), from: String(e.from || ""), to: String(e.to || ""),
+    createdAt: Number(e.createdAt) || 0,
+    deletedAt: Number(e.deletedAt) || 0, deletedBy: String(e.deletedBy || ""),
+  };
 }
 
 function readAll_() {
-  const members = rows_(sheet_("Members", MEMBER_COLS), MEMBER_COLS).map(function (m) {
-    return { id: String(m.id), name: String(m.name) };
+  const entries = [], deleted = [];
+  rows_(sheet_("Entries", ENTRY_COLS), ENTRY_COLS).forEach(function (r) {
+    if (r.id === "" || r.id == null) return;
+    const e = entryFromRow_(r);
+    (e.deletedAt ? deleted : entries).push(e);
   });
-  const entries = rows_(sheet_("Entries", ENTRY_COLS), ENTRY_COLS).map(function (e) {
-    return {
-      id: String(e.id), type: String(e.type), date: String(e.date), amount: Number(e.amount) || 0,
-      desc: String(e.desc || ""), paidBy: String(e.paidBy || ""),
-      split: String(e.split || "").split(",").filter(String),
-      member: String(e.member || ""), from: String(e.from || ""), to: String(e.to || ""),
-      createdAt: Number(e.createdAt) || 0,
-    };
-  });
-  return { members: members, entries: entries };
+  deleted.sort(function (a, b) { return b.deletedAt - a.deletedAt; });
+
+  const logSh = sheet_("Log", LOG_COLS);
+  const last = logSh.getLastRow();
+  let log = [];
+  if (last > 1) {
+    const n = Math.min(100, last - 1);
+    log = logSh.getRange(last - n + 1, 1, n, LOG_COLS.length).getValues().reverse().map(function (r) {
+      return { time: r[0] instanceof Date ? r[0].getTime() : Number(r[0]) || 0, who: String(r[1]), action: String(r[2]), details: String(r[3]), entryId: String(r[4]) };
+    });
+  }
+  return { members: members_(), entries: entries, deleted: deleted.slice(0, 50), log: log, now: Date.now(), freeDeleteMs: FREE_DELETE_MS };
 }
 
 function clean_(s, max) { return String(s == null ? "" : s).slice(0, max || 80); }
 
-function addEntries_(list) {
+function findEntry_(id) {
+  const sh = sheet_("Entries", ENTRY_COLS);
+  const rows = rows_(sh, ENTRY_COLS);
+  for (let i = rows.length - 1; i >= 0; i--) if (String(rows[i].id) === id) return { sh: sh, row: rows[i] };
+  return null;
+}
+
+function addEntries_(list, by) {
   if (!Array.isArray(list)) return;
-  const rows = list.slice(0, 100).filter(function (e) {
+  const now = Date.now();
+  const clean = list.slice(0, 100).filter(function (e) {
     return e && TYPES.indexOf(e.type) >= 0 && Number(e.amount) > 0;
-  }).map(function (e) {
+  });
+  if (!clean.length) return;
+  const rows = clean.map(function (e, i) {
     return [
       clean_(e.id, 40) || Utilities.getUuid(), e.type, clean_(e.date, 10), Math.round(Number(e.amount) * 100) / 100,
       clean_(e.desc), clean_(e.paidBy, 40), (Array.isArray(e.split) ? e.split : []).map(function (x) { return clean_(x, 40); }).join(","),
-      clean_(e.member, 40), clean_(e.from, 40), clean_(e.to, 40), Number(e.createdAt) || Date.now(),
+      clean_(e.member, 40), clean_(e.from, 40), clean_(e.to, 40), now + i, "", "",
     ];
   });
-  if (!rows.length) return;
   const sh = sheet_("Entries", ENTRY_COLS);
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, ENTRY_COLS.length).setValues(rows);
+  const members = members_();
+  rows.forEach(function (r) {
+    log_(by, "Added", describe_(entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], member: r[7], from: r[8], to: r[9] }), members), r[0]);
+  });
 }
 
-function deleteEntry_(id) {
-  if (!id) return;
-  const sh = sheet_("Entries", ENTRY_COLS);
-  const last = sh.getLastRow();
-  if (last < 2) return;
-  const ids = sh.getRange(2, 1, last - 1, 1).getValues();
-  for (let i = ids.length - 1; i >= 0; i--) {
-    if (String(ids[i][0]) === id) sh.deleteRow(i + 2);
-  }
+function deleteEntry_(id, by, isAdmin) {
+  const f = findEntry_(id);
+  if (!f || f.row.deletedAt) return null; // already gone: nothing to do
+  const age = Date.now() - (Number(f.row.createdAt) || 0);
+  if (age > FREE_DELETE_MS && !isAdmin) return "admin";
+  const col = ENTRY_COLS.indexOf("deletedAt") + 1;
+  f.sh.getRange(f.row._row, col, 1, 2).setValues([[Date.now(), by]]);
+  log_(by, "Deleted", describe_(entryFromRow_(f.row), members_()), id);
+  return null;
 }
 
-function saveMembers_(list) {
-  if (!Array.isArray(list)) return;
-  const rows = list.slice(0, 20).filter(function (m) { return m && m.id && m.name; })
-    .map(function (m) { return [clean_(m.id, 40), clean_(m.name, 30)]; });
+function restoreEntry_(id, by) {
+  const f = findEntry_(id);
+  if (!f || !f.row.deletedAt) return;
+  const col = ENTRY_COLS.indexOf("deletedAt") + 1;
+  f.sh.getRange(f.row._row, col, 1, 2).setValues([["", ""]]);
+  log_(by, "Restored", describe_(entryFromRow_(f.row), members_()), id);
+}
+
+function saveMembers_(list, by, isAdmin) {
+  if (!Array.isArray(list)) return "bad_request";
+  const next = list.slice(0, 20).filter(function (m) { return m && m.id && m.name; })
+    .map(function (m) { return { id: clean_(m.id, 40), name: clean_(m.name, 30) }; });
+  const prev = members_();
+  const nextIds = next.map(function (m) { return m.id; });
+  const removed = prev.filter(function (m) { return nextIds.indexOf(m.id) < 0; });
+  if (removed.length && !isAdmin) return "admin";
+
   const sh = sheet_("Members", MEMBER_COLS);
   const last = sh.getLastRow();
   if (last > 1) sh.getRange(2, 1, last - 1, MEMBER_COLS.length).clearContent();
-  if (rows.length) sh.getRange(2, 1, rows.length, MEMBER_COLS.length).setValues(rows);
+  if (next.length) sh.getRange(2, 1, next.length, MEMBER_COLS.length).setValues(next.map(function (m) { return [m.id, m.name]; }));
+
+  next.forEach(function (m) {
+    const old = prev.filter(function (p) { return p.id === m.id; })[0];
+    if (!old) log_(by, "Added flatmate", m.name, "");
+    else if (old.name !== m.name) log_(by, "Renamed flatmate", old.name + " → " + m.name, "");
+  });
+  removed.forEach(function (m) { log_(by, "Removed flatmate", m.name, ""); });
+  return null;
 }

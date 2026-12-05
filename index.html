@@ -182,8 +182,28 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 .status { cursor: pointer; font-family: var(--font-body); }
 .gate { position: fixed; inset: 0; z-index: 30; background: var(--paper); display: grid; place-items: center; padding: 24px max(16px, env(safe-area-inset-left, 0px)); }
 .gate .card { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 12px; }
-.gate input { font-size: 1.4rem; letter-spacing: 0.3em; text-align: center; }
+.gate input[type="password"] { font-size: 1.4rem; letter-spacing: 0.3em; text-align: center; }
 .demo-note { margin-bottom: 16px; }
+.gate.soft { background: rgb(14 19 34 / 0.55); }
+.gate .btn-row { display: flex; gap: 8px; }
+.gate .btn-row .btn { flex: 1; }
+.check { display: flex; gap: 8px; align-items: center; font-size: 0.88rem; color: var(--muted); }
+.head-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.me-chip { border: 1px solid var(--line); background: var(--sheet); color: var(--ink); font: 600 0.82rem var(--font-body); padding: 5px 12px; border-radius: 999px; cursor: pointer; }
+
+/* Latest activity strip at the top */
+.activity-card { margin-bottom: 16px; padding-block: 12px; }
+.activity-card .sec-head { margin-bottom: 6px; }
+.activity-card .tabs { margin: 6px 0 8px; max-width: 360px; }
+.act-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); }
+.act-row:first-child { border-top: 0; }
+.act-what { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 0.92rem; }
+.act-what .meta { display: block; font-size: 0.78rem; color: var(--muted); }
+.act-tag { flex: none; font-size: 0.68rem; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; padding: 3px 8px; border-radius: 999px; background: var(--paper); color: var(--muted); min-width: 66px; text-align: center; }
+.act-tag.add { background: var(--good-soft); color: var(--good); }
+.act-tag.del { background: var(--bad-soft); color: var(--bad); }
+.act-tag.res { background: var(--accent-soft); color: var(--accent); }
+.del.locked { color: var(--muted); opacity: 0.7; display: inline-flex; align-items: center; }
 </style>
 </head>
 <body>
@@ -193,10 +213,25 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
       <p class="eyebrow">Shared house expenses</p>
       <h1>Flat Ledger</h1>
     </div>
-    <button type="button" class="status" id="status" title="Refresh"><span class="dot"></span><span>Opening…</span></button>
+    <div class="head-right">
+      <button type="button" class="me-chip" id="me-chip" hidden title="Change whose phone this is">Who are you?</button>
+      <button type="button" class="status" id="status" title="Refresh"><span class="dot"></span><span>Opening…</span></button>
+    </div>
   </header>
   <div class="banner" id="banner" hidden></div>
   <div class="banner demo-note" id="demo-note" hidden><b>Demo mode.</b> This copy isn't connected to your Google Sheet yet, so entries are saved on this device only. Add your web app URL to <code>config.js</code> to share it with the flat.</div>
+
+  <section class="card activity-card" aria-label="Latest activity">
+    <div class="sec-head">
+      <h2>Latest activity</h2>
+      <button type="button" class="linkbtn" id="act-toggle" aria-expanded="false" aria-controls="activity">See all</button>
+    </div>
+    <div class="tabs" id="act-tabs" role="tablist" aria-label="Activity" hidden>
+      <button type="button" role="tab" data-atab="log" aria-selected="true">All changes</button>
+      <button type="button" role="tab" data-atab="deleted" aria-selected="false">Recently deleted<span id="del-count"></span></button>
+    </div>
+    <div id="activity"></div>
+  </section>
 
   <main class="grid" id="grid">
     <section class="card area-balances">
@@ -302,6 +337,29 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
     <p class="err" id="gate-err"></p>
     <button class="btn" type="submit">Open ledger</button>
   </form>
+</div>
+
+<div class="gate soft" id="admin-gate" hidden>
+  <form class="card" id="admin-form" autocomplete="off">
+    <h2>Admin PIN needed</h2>
+    <p class="hint" id="admin-msg"></p>
+    <input type="password" id="admin-pin" inputmode="numeric" aria-label="Admin PIN">
+    <label class="check"><input type="checkbox" id="admin-remember"> Remember on this phone</label>
+    <p class="err" id="admin-err"></p>
+    <div class="btn-row">
+      <button class="btn ghost" type="button" id="admin-cancel">Cancel</button>
+      <button class="btn" type="submit" id="admin-submit">Unlock</button>
+    </div>
+  </form>
+</div>
+
+<div class="gate soft" id="who-gate" hidden>
+  <div class="card">
+    <h2>Whose phone is this?</h2>
+    <p class="hint">Your name is shown next to every entry you add or delete, so everyone can see who changed what. You only pick it once.</p>
+    <div class="chips" id="who-chips"></div>
+    <button type="button" class="linkbtn" id="who-skip" style="align-self:flex-start">Not now</button>
+  </div>
 </div>
 <script src="config.js"></script>
 <script src="app.js"></script>

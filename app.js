@@ -5,6 +5,8 @@
   const PIN_KEY = "flat-ledger-pin";
   const DEMO_KEY = "flat-ledger-demo-v1";
   const ME_KEY = "flat-ledger-usual-payer"; // remembers who usually pays on this phone
+  const ID_KEY = "flat-ledger-me";          // whose phone this is (recorded with every change)
+  const ADMIN_KEY = "flat-ledger-admin";    // admin PIN
   const POLL_MS = 15000;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -22,6 +24,13 @@
     lastSync: 0,
     members: [],
     entries: [],
+    deleted: [],
+    log: [],
+    serverOffset: 0,
+    freeMs: 15 * 60 * 1000,
+    actTab: "log",
+    actOpen: false,
+    whoDismissed: false,
     tab: "expense",
     month: "all",
     pendingDel: null,
@@ -32,13 +41,20 @@
     paste: { paidBy: null, split: null },
   };
   let pin = lsGet(PIN_KEY) || "";
+  const ssGet = (k) => { try { return sessionStorage.getItem(k); } catch { return null; } };
+  const ssSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch {} };
+  const ssDel = (k) => { try { sessionStorage.removeItem(k); } catch {} };
+  const lsDel = (k) => { try { localStorage.removeItem(k); } catch {} };
+  let adminPin = lsGet(ADMIN_KEY) || ssGet(ADMIN_KEY) || "";
+  let me = lsGet(ID_KEY) || "";
+  let afterAdmin = null; // action waiting for the admin PIN
 
   // ---------- backend ----------
   async function call(payload) {
     const res = await fetch(API, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids a CORS preflight
-      body: JSON.stringify({ ...payload, pin }),
+      body: JSON.stringify({ ...payload, pin, by: me, adminPin }),
       redirect: "follow",
     });
     if (!res.ok) throw new Error("http " + res.status);
@@ -49,13 +65,23 @@
   function apply(data) {
     S.members = data.members || [];
     S.entries = data.entries || [];
+    S.deleted = data.deleted || [];
+    S.log = data.log || [];
+    if (data.now) S.serverOffset = data.now - Date.now();
+    if (data.freeDeleteMs) S.freeMs = data.freeDeleteMs;
     S.lastSync = Date.now();
     S.mode = "synced";
     hideBanner();
-    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, entries: S.entries, at: S.lastSync }));
+    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, entries: S.entries, deleted: S.deleted, log: S.log, at: S.lastSync }));
   }
-  function failed(err, during) {
+  function failed(err, during, retry) {
     if (err && err.code === "pin") { showGate(pin ? "That PIN didn't work. Ask whoever set up the ledger." : ""); return; }
+    if (err && err.code === "admin") {
+      const wasWrong = !!adminPin;
+      forgetAdmin();
+      showAdmin(wasWrong ? "That admin PIN didn't work. Try again." : "This change needs the admin PIN.", retry);
+      return;
+    }
     S.mode = "offline";
     showBanner(during === "write"
       ? "That change didn't save. Check your internet and try again."
@@ -70,21 +96,79 @@
   // Optimistic write: change the screen now, then save; the server's reply becomes the truth.
   async function write(payload, localChange) {
     localChange();
-    if (S.mode === "demo") { lsSet(DEMO_KEY, JSON.stringify({ members: S.members, entries: S.entries })); render(); return true; }
+    if (S.mode === "demo") { lsSet(DEMO_KEY, JSON.stringify({ members: S.members, entries: S.entries, deleted: S.deleted })); render(); return true; }
     S.busy++; render();
     let ok = true;
-    try { apply(await call(payload)); } catch (e) { ok = false; failed(e, "write"); }
+    try { apply(await call(payload)); } catch (e) { ok = false; failed(e, "write", () => write(payload, localChange)); }
     S.busy--;
     if (!ok) await refresh();
     render();
     return ok;
   }
   const addEntries = (list) => {
-    const withIds = list.map((e) => ({ id: uid(), ...e }));
+    const now = Date.now() + S.serverOffset; // the server stamps the real time; this keeps the 15-minute window right meanwhile
+    const withIds = list.map((e, i) => ({ id: uid(), ...e, createdAt: now + i }));
     return write({ action: "add", entries: withIds }, () => { S.entries = S.entries.concat(withIds); });
   };
-  const deleteEntry = (id) => write({ action: "delete", id }, () => { S.entries = S.entries.filter((e) => e.id !== id); });
+  const deleteEntry = (id) => write({ action: "delete", id }, () => {
+    const e = S.entries.find((x) => x.id === id);
+    S.entries = S.entries.filter((x) => x.id !== id);
+    if (e) S.deleted = [{ ...e, deletedAt: Date.now() + S.serverOffset, deletedBy: me }, ...S.deleted];
+  });
+  const restoreEntry = (id) => write({ action: "restore", id }, () => {
+    const e = S.deleted.find((x) => x.id === id);
+    S.deleted = S.deleted.filter((x) => x.id !== id);
+    if (e) S.entries = S.entries.concat([{ ...e, deletedAt: 0, deletedBy: "" }]);
+  });
   const saveMembers = (members) => write({ action: "saveMembers", members }, () => { S.members = members; });
+
+  // ---------- admin PIN ----------
+  const isOld = (e) => (Date.now() + S.serverOffset) - (Number(e.createdAt) || 0) > S.freeMs;
+  const needsAdmin = () => S.mode !== "demo" && !adminPin;
+  function forgetAdmin() { adminPin = ""; lsDel(ADMIN_KEY); ssDel(ADMIN_KEY); }
+  function showAdmin(msg, then) {
+    afterAdmin = then || null;
+    $("admin-msg").textContent = msg;
+    $("admin-err").textContent = "";
+    $("admin-pin").value = "";
+    $("admin-gate").hidden = false;
+    setTimeout(() => $("admin-pin").focus(), 50);
+  }
+  $("admin-cancel").addEventListener("click", () => { $("admin-gate").hidden = true; afterAdmin = null; render(); });
+  $("admin-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const tryPin = $("admin-pin").value.trim();
+    if (!tryPin) return;
+    const btn = $("admin-submit"); btn.disabled = true;
+    const prev = adminPin; adminPin = tryPin;
+    try {
+      await call({ action: "checkAdmin" });
+      if ($("admin-remember").checked) lsSet(ADMIN_KEY, tryPin); else ssSet(ADMIN_KEY, tryPin);
+      $("admin-gate").hidden = true;
+      const next = afterAdmin; afterAdmin = null;
+      render();
+      if (next) next();
+    } catch (e) {
+      adminPin = prev;
+      $("admin-err").textContent = e && e.code === "admin" ? "That admin PIN is wrong." : "Couldn't check the PIN. Check your internet and try again.";
+    }
+    btn.disabled = false;
+  });
+
+  // ---------- whose phone ----------
+  function showWho() {
+    $("who-chips").innerHTML = S.members.map((m) => `<button type="button" class="chip" data-who="${esc(m.id)}" aria-pressed="${m.id === me}">${esc(m.name)}</button>`).join("");
+    $("who-gate").hidden = false;
+  }
+  $("who-skip").addEventListener("click", () => { S.whoDismissed = true; $("who-gate").hidden = true; });
+  $("who-chips").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-who]"); if (!b) return;
+    me = b.dataset.who; lsSet(ID_KEY, me);
+    if (!lsGet(ME_KEY)) lsSet(ME_KEY, me);
+    S.exp.paidBy = null; S.paste.paidBy = null;
+    $("who-gate").hidden = true;
+    render();
+  });
 
   // ---------- PIN gate ----------
   function showGate(msg) {
@@ -166,9 +250,9 @@
   // ---------- chips ----------
   function sanitize() {
     const ids = allIds();
-    const me = lsGet(ME_KEY);
+    const usual = ids.includes(lsGet(ME_KEY)) ? lsGet(ME_KEY) : me;
     const fix = (o) => {
-      if (o.paidBy !== KITTY && !ids.includes(o.paidBy)) o.paidBy = ids.includes(me) ? me : (ids[0] || null);
+      if (o.paidBy !== KITTY && !ids.includes(o.paidBy)) o.paidBy = ids.includes(usual) ? usual : (ids[0] || null);
       if (o.split) { o.split = o.split.filter((id) => ids.includes(id)); if (!o.split.length || o.split.length === ids.length) o.split = null; }
     };
     fix(S.exp); fix(S.paste);
@@ -201,9 +285,46 @@
   }
 
   // ---------- render ----------
-  function ago(t) {
-    const s = Math.round((Date.now() - t) / 1000);
-    return s < 20 ? "just now" : s < 90 ? "1 min ago" : s < 3600 ? Math.round(s / 60) + " min ago" : "a while ago";
+  function ago(t, server) {
+    const s = Math.round((Date.now() + (server ? S.serverOffset : 0) - t) / 1000);
+    if (s < 20) return "just now";
+    if (s < 90) return "1 min ago";
+    if (s < 3600) return Math.round(s / 60) + " min ago";
+    if (s < 86400) return Math.round(s / 3600) + " h ago";
+    if (s < 172800) return "yesterday";
+    return new Date(t).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  }
+
+  const LOCK_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+  const ACTION_CLASS = { Added: "add", Deleted: "del", Restored: "res", "Added flatmate": "add", "Removed flatmate": "del", "Renamed flatmate": "res" };
+
+  function renderActivity() {
+    const card = $("activity");
+    const connected = S.mode !== "demo";
+    const logs = S.log;
+    const showN = S.actOpen ? 30 : 3;
+    $("act-tabs").hidden = !S.actOpen;
+    $("act-toggle").textContent = S.actOpen ? "Show less" : "See all";
+    $("act-toggle").hidden = !S.actOpen && logs.length <= 3 && !S.deleted.length;
+    $("act-toggle").setAttribute("aria-expanded", String(S.actOpen));
+    document.querySelectorAll("[data-atab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.atab === S.actTab)));
+    $("del-count").textContent = S.deleted.length ? ` (${S.deleted.length})` : "";
+
+    let h = "";
+    if (S.actOpen && S.actTab === "deleted") {
+      h = S.deleted.length ? S.deleted.slice(0, 30).map((e) => {
+        const what = e.type === "expense" ? (e.desc || "Expense") : e.type === "advance" ? `Advance from ${nameOf(e.member)}` : `${nameOf(e.from)} → ${nameOf(e.to)}`;
+        return `<div class="act-row"><span class="act-tag del">Deleted</span><span class="act-what"><b>${esc(what)}</b> ${money(e.amount)}<span class="meta">by ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
+          <button type="button" class="btn small ghost" data-act="restore" data-id="${esc(e.id)}">Restore</button></div>`;
+      }).join("") : `<p class="empty">Nothing deleted. Deleted entries show up here so they can be restored.</p>`;
+    } else if (!connected) {
+      h = `<p class="empty">Changes are recorded here once the app is connected to your Google Sheet.</p>`;
+    } else if (!logs.length) {
+      h = `<p class="empty">No changes yet. Every entry added or removed will show here, with who did it.</p>`;
+    } else {
+      h = logs.slice(0, showN).map((l) => `<div class="act-row"><span class="act-tag ${ACTION_CLASS[l.action] || ""}">${esc(l.action)}</span><span class="act-what">${esc(l.details)}<span class="meta">${esc(l.who || "Someone")} · ${esc(ago(l.time, true))}</span></span></div>`).join("");
+    }
+    card.innerHTML = h;
   }
 
   function render() {
@@ -230,6 +351,13 @@
     $("status").innerHTML = `<span class="dot ${S.mode === "synced" && !S.busy ? "live" : ""}"></span><span></span>`;
     $("status").lastChild.textContent = label;
     $("demo-note").hidden = S.mode !== "demo";
+
+    // whose phone + activity strip
+    const meValid = S.members.some((m) => m.id === me);
+    $("me-chip").hidden = noPeople;
+    $("me-chip").textContent = meValid ? `You: ${nameOf(me)}` : "Who are you?";
+    if (!meValid && !noPeople && S.mode === "synced" && !S.whoDismissed && $("who-gate").hidden && $("gate").hidden) showWho();
+    renderActivity();
 
     $("totals").textContent = S.entries.length ? `Total spent ${money(c.spent)}` : "";
 
@@ -324,8 +452,11 @@
           meta = "Settlement";
         }
         const conf = S.pendingDel === e.id;
-        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(e.amount)}</span>
-          <button type="button" class="del ${conf ? "confirm" : ""}" data-act="del" data-id="${esc(e.id)}" aria-label="Delete entry">${conf ? "Delete?" : "✕"}</button></div>`;
+        const locked = isOld(e) && needsAdmin();
+        const btn = locked
+          ? `<button type="button" class="del locked" data-act="del" data-id="${esc(e.id)}" aria-label="Locked. Deleting needs the admin PIN" title="Older than 15 minutes. Needs the admin PIN to delete">${LOCK_SVG}</button>`
+          : `<button type="button" class="del ${conf ? "confirm" : ""}" data-act="del" data-id="${esc(e.id)}" aria-label="Delete entry">${conf ? "Delete?" : "✕"}</button>`;
+        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(e.amount)}</span>${btn}</div>`;
       }
       $("ledger").innerHTML = h;
     }
@@ -358,10 +489,24 @@
     if (tab) { S.tab = tab.dataset.tab; render(); return; }
     const chip = ev.target.closest("[data-g]");
     if (chip) { toggleChip(chip.dataset.g, chip.dataset.id); return; }
+    if (ev.target.closest("#me-chip")) { showWho(); return; }
+    if (ev.target.closest("#act-toggle")) { S.actOpen = !S.actOpen; if (!S.actOpen) S.actTab = "log"; render(); return; }
+    const at = ev.target.closest("[data-atab]");
+    if (at) { S.actTab = at.dataset.atab; render(); return; }
     const a = ev.target.closest("[data-act]");
     if (!a) return;
+    if (a.dataset.act === "restore") {
+      a.disabled = true;
+      if (await restoreEntry(a.dataset.id)) flash("Entry restored.");
+      return;
+    }
     if (a.dataset.act === "del") {
       const id = a.dataset.id;
+      const e = S.entries.find((x) => x.id === id);
+      if (e && isOld(e) && needsAdmin()) {
+        showAdmin("This entry was added more than 15 minutes ago, so deleting it needs the admin PIN.", () => { S.pendingDel = id; render(); });
+        return;
+      }
       if (S.pendingDel === id) { S.pendingDel = null; await deleteEntry(id); }
       else { S.pendingDel = id; render(); setTimeout(() => { if (S.pendingDel === id) { S.pendingDel = null; render(); } }, 4000); }
     } else if (a.dataset.act === "rm") {
@@ -369,6 +514,7 @@
       const used = S.entries.some((e) => e.paidBy === id || e.member === id || e.from === id || e.to === id || (e.split || []).includes(id));
       if (used) { $("people-err").textContent = `${nameOf(id)} is in the ledger already. Delete their entries first, or keep them until you settle up.`; return; }
       $("people-err").textContent = "";
+      if (needsAdmin()) { showAdmin(`Removing ${nameOf(id)} needs the admin PIN.`, () => { S.pendingDel = "m:" + id; render(); }); return; }
       const key = "m:" + id;
       if (S.pendingDel === key) { S.pendingDel = null; saveMembers(S.members.filter((m) => m.id !== id)); }
       else { S.pendingDel = key; render(); setTimeout(() => { if (S.pendingDel === key) { S.pendingDel = null; render(); } }, 4000); }
@@ -443,10 +589,10 @@
   // ---------- start ----------
   ["e-date", "a-date", "p-date"].forEach((id) => ($(id).value = today()));
   if (S.mode === "demo") {
-    try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.entries = d.entries || []; } } catch {}
+    try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.entries = d.entries || []; S.deleted = d.deleted || []; } } catch {}
     render();
   } else {
-    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.entries = c.entries || []; S.lastSync = c.at || 0; } } catch {}
+    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.entries = c.entries || []; S.deleted = c.deleted || []; S.log = c.log || []; S.lastSync = c.at || 0; } } catch {}
     render();
     refresh();
     setInterval(() => { if (document.visibilityState === "visible" && !S.busy) refresh(); else render(); }, POLL_MS);

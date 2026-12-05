@@ -35,6 +35,13 @@ window.FLAT_LEDGER_API = "https://script.google.com/macros/s/AKfy..../exec";
   - **iPhone (Safari):** Share button → **Add to Home Screen**
   - **Android (Chrome):** ⋮ menu → **Add to Home screen** / **Install app**
 
+## Protecting the ledger
+- **Admin PIN:** set `ADMIN_PIN` near the top of `Code.gs` and keep it to yourself.
+- **15-minute rule:** anyone can delete an entry within 15 minutes of adding it, to fix typos. After that the entry shows a lock, and deleting it needs the admin PIN. Removing a flatmate always needs the admin PIN.
+- **Nothing is really deleted:** deleted entries go to **Latest activity → See all → Recently deleted**, where anyone can **Restore** them. In the Sheet they stay in the Entries tab with `deletedAt` and `deletedBy` filled in.
+- **Who did what:** each phone picks its owner's name once. Every add, delete, restore and flatmate change is listed under **Latest activity** at the top of the app, and in the **Log** tab of the Sheet. This works on trust: it isn't a login.
+- **Last resort:** in the Sheet, use **File → Version history** to go back to any earlier state.
+
 ## Good to know
 - **Anyone with the link can add or delete entries.** Keep it inside the flat's group, or set a PIN.
 - On a free GitHub account, the repository has to be public for Pages to work. People who find the repository can see the Sheet's web address, so set a PIN if that bothers you.
