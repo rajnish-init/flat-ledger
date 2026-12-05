@@ -102,11 +102,24 @@ function nameOf_(members, id) {
 function money_(n) { return "₹" + (Math.round(Number(n) * 100) / 100); }
 
 function describe_(e, members) {
-  if (e.type === "expense") return (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy);
+  if (e.type === "expense") return (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy) + " · " + splitText_(e, members);
   if (e.type === "advance") return "Advance " + money_(e.amount) + " from " + nameOf_(members, e.member);
   if (e.from === "kitty") return "Kitty gave " + nameOf_(members, e.to) + " " + money_(e.amount);
   if (e.to === "kitty") return nameOf_(members, e.from) + " put " + money_(e.amount) + " into the kitty";
   return nameOf_(members, e.from) + " paid " + nameOf_(members, e.to) + " " + money_(e.amount);
+}
+
+// "split among all 6 (₹6 each)" or "split 4 ways (₹9 each) · excluding Amit, Priya"
+function splitText_(e, members) {
+  const ids = members.map(function (m) { return m.id; });
+  let split = (e.split || []).filter(function (id) { return ids.indexOf(id) >= 0; });
+  if (!split.length) split = ids;
+  const n = split.length;
+  if (!n) return "split among everyone";
+  const each = " (" + money_(e.amount / n) + " each)";
+  const left = members.filter(function (m) { return split.indexOf(m.id) < 0; }).map(function (m) { return m.name; });
+  if (!left.length) return "split among all " + n + each;
+  return "split " + n + " way" + (n === 1 ? "" : "s") + each + " · excluding " + left.join(", ");
 }
 
 function log_(by, action, details, entryId) {
@@ -176,7 +189,7 @@ function addEntries_(list, by) {
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, ENTRY_COLS.length).setValues(rows);
   const members = members_();
   rows.forEach(function (r) {
-    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], member: r[7], from: r[8], to: r[9], status: r[13] });
+    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], status: r[13] });
     let action = e.type === "expense" ? "Expense added" : e.type === "advance" ? "Advance added" : "Marked paid";
     let details = describe_(e, members);
     if (e.status === "pending") details += " · waiting for " + nameOf_(members, e.to) + " to confirm";
