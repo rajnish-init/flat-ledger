@@ -34,7 +34,6 @@
     tab: "expense",
     month: "all",
     person: "all",
-    personView: "paid",
     pendingDel: null,
     peopleOpen: false,
     ledgerLimit: 25,
@@ -480,32 +479,16 @@
     if (psel.dataset.h !== phtml) { psel.innerHTML = phtml; psel.dataset.h = phtml; }
     psel.value = S.person;
     const P = S.person === "all" ? null : S.person;
-    const pName = P === me ? "Your" : P ? nameOf(P) + "'s" : "";
-    const splitOf = (e) => { const ids = allIds(); const sp = (e.split || []).filter((id) => ids.includes(id)); return sp.length ? sp : ids; };
-    const shareOf = (e, id) => { const sp = splitOf(e); return sp.includes(id) ? (Number(e.amount) || 0) / sp.length : 0; };
-    const shareView = P && S.personView === "share";
-    $("person-tabs").hidden = !P;
-    if (P) {
-      $("pv-paid").textContent = P === me ? "Bought by me" : `Bought by ${nameOf(P)}`;
-      $("pv-share").textContent = `${pName} share`;
-      $("pv-paid").setAttribute("aria-selected", String(!shareView));
-      $("pv-share").setAttribute("aria-selected", String(!!shareView));
-    }
     const bought = (e, id) => (e.type === "expense" && e.paidBy === id) || (e.type === "advance" && e.member === id);
-    const involves = (e, id) => e.type === "expense" ? (e.paidBy === id || splitOf(e).includes(id)) : e.type === "advance" ? e.member === id : (e.from === id || e.to === id);
 
     // ledger
-    const list = S.entries.filter((e) => (S.month === "all" || (e.date || "").startsWith(S.month)) && (!P || (shareView ? involves(e, P) : bought(e, P))))
+    const list = S.entries.filter((e) => (S.month === "all" || (e.date || "").startsWith(S.month)) && (!P || bought(e, P)))
       .slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0));
     const exps = list.filter((e) => e.type === "expense");
-    if (P && !shareView) {
+    if (P) {
       const paid = exps.reduce((s, e) => s + (Number(e.amount) || 0), 0);
       const adv = list.filter((e) => e.type === "advance").reduce((s, e) => s + (Number(e.amount) || 0), 0);
       $("month-total").textContent = list.length ? `${P === me ? "You" : nameOf(P)} bought ${money(paid)}${adv ? ` · advance ${money(adv)}` : ""}` : "";
-    } else if (P) {
-      const share = exps.reduce((s, e) => s + shareOf(e, P), 0);
-      const paid = exps.filter((e) => e.paidBy === P).reduce((s, e) => s + (Number(e.amount) || 0), 0);
-      $("month-total").textContent = list.length ? `${pName} share ${money(share)} · paid ${money(paid)}` : "";
     } else {
       const mSpent = exps.reduce((s, e) => s + (Number(e.amount) || 0), 0);
       $("month-total").textContent = list.length ? `Spent ${money(mSpent)}` : "";
@@ -514,7 +497,7 @@
     $("ledger-more").textContent = `Show older entries (${list.length - S.ledgerLimit} more)`;
     list.length = Math.min(list.length, S.ledgerLimit);
     if (!list.length) {
-      $("ledger").innerHTML = `<p class="empty" style="padding:14px 0 4px 56px">${loading ? "Loading…" : P ? (shareView ? `Nothing for ${esc(nameOf(P))} here.` : `${esc(P === me ? "You haven't" : nameOf(P) + " hasn't")} bought anything${S.month === "all" ? "" : " this month"} yet.`) : "No entries yet. Whatever you add shows up here like a page in your notebook."}</p>`;
+      $("ledger").innerHTML = `<p class="empty" style="padding:14px 0 4px 56px">${loading ? "Loading…" : P ? `${esc(P === me ? "You haven't" : nameOf(P) + " hasn't")} bought anything${S.month === "all" ? "" : " this month"} yet.` : "No entries yet. Whatever you add shows up here like a page in your notebook."}</p>`;
     } else {
       let h = "", lastDay = null;
       for (const e of list) {
@@ -523,7 +506,7 @@
           const d = e.date ? new Date(e.date + "T00:00:00").toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short" }) : "No date";
           h += `<div class="day">${esc(d)}</div>`;
         }
-        let cls = "", badge = "", desc = "", meta = "", tag = "", amt = money(e.amount);
+        let cls = "", badge = "", desc = "", meta = "", tag = "";
         if (e.type === "expense") {
           const ids = allIds();
           let split = (e.split || []).filter((id) => ids.includes(id));
@@ -532,11 +515,6 @@
           desc = e.desc || "Expense";
           tag = exclPill(left);
           meta = `Paid by ${nameOf(e.paidBy)} · ${left.length ? `split ${split.length} ways · ${money(e.amount / split.length)} each` : `split among all ${split.length} · ${money(e.amount / (split.length || 1))} each`}`;
-          if (shareView) {
-            const sh = shareOf(e, P);
-            amt = sh ? money(sh) : "—";
-            meta = (sh ? `${pName} share of ${money(e.amount)}` : `Not ${P === me ? "your" : pName} share`) + ` · paid by ${e.paidBy === P ? (P === me ? "you" : nameOf(P)) : nameOf(e.paidBy)}` + (e.paidBy === P ? ` (${money(e.amount)})` : "");
-          }
         } else if (e.type === "advance") {
           cls = "adv"; badge = "Adv"; desc = e.desc || "Advance"; meta = `${nameOf(e.member)} put into the kitty`;
         } else {
@@ -550,7 +528,7 @@
         const btn = locked
           ? `<button type="button" class="del locked" data-act="del" data-id="${esc(e.id)}" aria-label="Locked. Deleting needs the admin PIN" title="Older than 15 minutes. Needs the admin PIN to delete">${LOCK_SVG}</button>`
           : `<button type="button" class="del ${conf ? "confirm" : ""}" data-act="del" data-id="${esc(e.id)}" aria-label="Delete entry">${conf ? "Delete?" : "✕"}</button>`;
-        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}${tag}<span class="meta">${esc(meta)}</span></span><span class="amt">${amt}</span>${btn}</div>`;
+        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}${tag}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(e.amount)}</span>${btn}</div>`;
       }
       $("ledger").innerHTML = h;
     }
@@ -630,8 +608,7 @@
   $("e-amount").addEventListener("input", render);
   $("p-text").addEventListener("input", render);
   $("month").addEventListener("change", (e) => { S.month = e.target.value; S.ledgerLimit = 25; render(); });
-  $("person").addEventListener("change", (e) => { S.person = e.target.value; S.personView = "paid"; S.ledgerLimit = 25; render(); });
-  $("person-tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-pv]"); if (!b) return; S.personView = b.dataset.pv; S.ledgerLimit = 25; render(); });
+  $("person").addEventListener("change", (e) => { S.person = e.target.value; S.ledgerLimit = 25; render(); });
   $("ledger-more").addEventListener("click", () => { S.ledgerLimit += 50; render(); });
   $("people-toggle").addEventListener("click", () => { S.peopleOpen = !S.peopleOpen; $("people-err").textContent = ""; render(); if (S.peopleOpen) $("new-person").focus(); });
 
