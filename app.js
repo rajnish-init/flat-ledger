@@ -81,6 +81,10 @@
       showBanner("Only the person who received the money can confirm it. Check that \"You:\" at the top shows the right name.");
       return;
     }
+    if (err && err.code === "not_owner") {
+      showAdmin("Only the person who added this entry can delete it. Anyone else needs the admin PIN.", retry);
+      return;
+    }
     if (err && err.code === "admin") {
       const wasWrong = !!adminPin;
       forgetAdmin();
@@ -112,7 +116,7 @@
   }
   const addEntries = (list) => {
     const now = Date.now() + S.serverOffset; // the server stamps the real time; this keeps the 15-minute window right meanwhile
-    const withIds = list.map((e, i) => ({ id: uid(), ...e, createdAt: now + i,
+    const withIds = list.map((e, i) => ({ id: uid(), ...e, createdAt: now + i, addedBy: me,
       status: e.type === "payment" && e.from !== KITTY && e.to !== KITTY && S.mode !== "demo" ? "pending" : "" }));
     return write({ action: "add", entries: withIds }, () => { S.entries = S.entries.concat(withIds); });
   };
@@ -139,6 +143,9 @@
 
   // ---------- admin PIN ----------
   const isOld = (e) => (Date.now() + S.serverOffset) - (Number(e.createdAt) || 0) > S.freeMs;
+  const ownerOf = (e) => e.addedBy || (e.type === "expense" ? e.paidBy : e.type === "advance" ? e.member : e.from);
+  const isMine = (e) => !!me && ownerOf(e) === me;
+  const canFreeDelete = (e) => !isOld(e) && isMine(e);
   const needsAdmin = () => S.mode !== "demo" && !adminPin;
   function forgetAdmin() { adminPin = ""; lsDel(ADMIN_KEY); ssDel(ADMIN_KEY); }
   function showAdmin(msg, then) {
@@ -524,9 +531,9 @@
           if (isPending(e)) cls += " pending";
         }
         const conf = S.pendingDel === e.id;
-        const locked = isOld(e) && needsAdmin();
+        const locked = !canFreeDelete(e) && needsAdmin();
         const btn = locked
-          ? `<button type="button" class="del locked" data-act="del" data-id="${esc(e.id)}" aria-label="Locked. Deleting needs the admin PIN" title="Older than 15 minutes. Needs the admin PIN to delete">${LOCK_SVG}</button>`
+          ? `<button type="button" class="del locked" data-act="del" data-id="${esc(e.id)}" aria-label="Locked. Deleting needs the admin PIN" title="${isOld(e) ? "Older than 15 minutes" : "Added by " + esc(nameOf(ownerOf(e)))}. Needs the admin PIN to delete">${LOCK_SVG}</button>`
           : `<button type="button" class="del ${conf ? "confirm" : ""}" data-act="del" data-id="${esc(e.id)}" aria-label="Delete entry">${conf ? "Delete?" : "✕"}</button>`;
         h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}${tag}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(e.amount)}</span>${btn}</div>`;
       }
@@ -581,8 +588,13 @@
     if (a.dataset.act === "del") {
       const id = a.dataset.id;
       const e = S.entries.find((x) => x.id === id);
-      if (e && isOld(e) && needsAdmin()) {
-        showAdmin("This entry was added more than 15 minutes ago, so deleting it needs the admin PIN.", () => { S.pendingDel = id; render(); });
+      if (e && !canFreeDelete(e) && needsAdmin()) {
+        const why = !me && !isOld(e)
+          ? `This phone hasn't picked a name yet. Tap "You:" at the top and choose yourself to delete your own entries, or use the admin PIN.`
+          : !isMine(e)
+          ? `Only ${nameOf(ownerOf(e))}, who added this, can delete it in the first 15 minutes. Anyone else needs the admin PIN.`
+          : "This entry was added more than 15 minutes ago, so deleting it needs the admin PIN.";
+        showAdmin(why, () => { S.pendingDel = id; render(); });
         return;
       }
       if (S.pendingDel === id) { S.pendingDel = null; await deleteEntry(id); }

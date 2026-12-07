@@ -12,7 +12,7 @@ const ADMIN_PIN = "";
 const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry within 15 minutes
 
 const MEMBER_COLS = ["id", "name"];
-const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status"];
+const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy"];
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
 const TYPES = ["expense", "advance", "payment"];
 
@@ -136,7 +136,7 @@ function entryFromRow_(e) {
     member: String(e.member || ""), from: String(e.from || ""), to: String(e.to || ""),
     createdAt: Number(e.createdAt) || 0,
     deletedAt: Number(e.deletedAt) || 0, deletedBy: String(e.deletedBy || ""),
-    status: String(e.status || ""),
+    status: String(e.status || ""), addedBy: String(e.addedBy || ""),
   };
 }
 
@@ -183,6 +183,7 @@ function addEntries_(list, by) {
       clean_(e.desc), clean_(e.paidBy, 40), (Array.isArray(e.split) ? e.split : []).map(function (x) { return clean_(x, 40); }).join(","),
       clean_(e.member, 40), clean_(e.from, 40), clean_(e.to, 40), now + i, "", "",
       (e.type === "payment" && e.from && e.to && e.from !== "kitty" && e.to !== "kitty") ? "pending" : "",
+      by,
     ];
   });
   const sh = sheet_("Entries", ENTRY_COLS);
@@ -197,11 +198,20 @@ function addEntries_(list, by) {
   });
 }
 
+// Who may delete an entry in its first 15 minutes: whoever added it.
+// Rows saved before "addedBy" existed fall back to the payer / advance giver / sender.
+function ownerOf_(e) {
+  return e.addedBy || (e.type === "expense" ? e.paidBy : e.type === "advance" ? e.member : e.from);
+}
+
 function deleteEntry_(id, by, isAdmin) {
   const f = findEntry_(id);
   if (!f || f.row.deletedAt) return null; // already gone: nothing to do
   const age = Date.now() - (Number(f.row.createdAt) || 0);
-  if (age > FREE_DELETE_MS && !isAdmin) return "admin";
+  if (!isAdmin) {
+    if (age > FREE_DELETE_MS) return "admin";
+    if (!by || by !== ownerOf_(entryFromRow_(f.row))) return "not_owner";
+  }
   const col = ENTRY_COLS.indexOf("deletedAt") + 1;
   f.sh.getRange(f.row._row, col, 1, 2).setValues([[Date.now(), by]]);
   log_(by, "Deleted", describe_(entryFromRow_(f.row), members_()), id);
