@@ -200,15 +200,17 @@
     $("who-gate").hidden = false;
     whoStep(msg);
   }
-  function whoStep(msg) {
+  function whoStep(msg, prefill) {
     const m = S.members.find((x) => x.id === whoPick);
     const demo = S.mode === "demo";
     $("who-form").hidden = !m || demo;
     $("who-err").textContent = msg || "";
     if (!m || demo) return;
     $("who-label").textContent = m.hasPin ? `${m.name}'s PIN` : `Create a PIN for ${m.name} (4 to 8 digits). Keep it to yourself.`;
+    $("who-code-wrap").hidden = m.hasPin || !!adminPin; // the admin's own phone doesn't need a code
     $("who-forgot").hidden = !m.hasPin;
     $("who-pin").value = "";
+    if (!prefill) $("who-code").value = "";
     setTimeout(() => $("who-pin").focus(), 50);
   }
   function setMe(id, p) {
@@ -233,27 +235,32 @@
     const m = S.members.find((x) => x.id === whoPick);
     if (!m) return;
     if (!/^\d{4,8}$/.test(p)) { $("who-err").textContent = "Use 4 to 8 digits."; return; }
+    const setupCode = $("who-code").value.trim();
+    if (!m.hasPin && !adminPin && !/^\d{6}$/.test(setupCode)) { $("who-err").textContent = "Type the 6-digit setup code the admin sent you."; return; }
     const btn = $("who-submit"); btn.disabled = true;
     try {
-      apply(await call({ action: "claim", by: m.id, myPin: p }));
+      apply(await call({ action: "claim", by: m.id, myPin: p, setupCode }));
       setMe(m.id, p);
       flash(m.hasPin ? `Welcome back, ${m.name}.` : `PIN set. This phone is now ${m.name}'s.`);
     } catch (e) {
       $("who-err").textContent = e && e.code === "me_pin" ? "That PIN is wrong."
+        : e && e.code === "setup_code" ? "That setup code doesn't work. Ask the admin for a new one."
         : e && e.code === "bad_action" ? "The Apps Script needs updating before PINs work (see the README)."
         : "Couldn't check the PIN. Check your internet and try again.";
     }
     btn.disabled = false;
   });
-  $("who-forgot").addEventListener("click", () => {
+  $("who-forgot").addEventListener("click", async () => {
     const m = S.members.find((x) => x.id === whoPick); if (!m) return;
-    $("who-gate").hidden = true;
-    const doReset = async () => {
-      try { apply(await call({ action: "resetPin", member: m.id })); flash(`${m.name}'s PIN was cleared. Pick a new one.`); }
-      catch (e) { failed(e, "write"); return; }
+    if (!adminPin) { $("who-err").textContent = `Ask the admin for a new setup code for ${m.name}. They make it under Flatmates → Code.`; return; }
+    // Admin's phone: make a fresh code and fill it in.
+    try {
+      const r = await call({ action: "issueCode", member: m.id });
+      apply(r);
       showWho(m.id);
-    };
-    if (adminPin) doReset(); else showAdmin(`Resetting ${m.name}'s PIN needs the admin PIN.`, doReset);
+      $("who-code").value = r.code || "";
+      whoStep("Old PIN cleared. Pick a new one.", true);
+    } catch (e) { failed(e, "write"); }
   });
 
   // ---------- PIN gate ----------
@@ -612,7 +619,7 @@
 
     // people
     const pEl = $("people");
-    const pHTML = S.members.map((m) => `<div class="person"><input type="text" value="${esc(m.name)}" data-pid="${esc(m.id)}" id="p-${esc(m.id)}" maxlength="30" aria-label="Name"><button type="button" class="del ${S.pendingDel === "m:" + m.id ? "confirm" : ""}" data-act="rm" data-id="${esc(m.id)}">${S.pendingDel === "m:" + m.id ? "Remove?" : "Remove"}</button></div>`).join("");
+    const pHTML = S.members.map((m) => `<div class="person"><input type="text" value="${esc(m.name)}" data-pid="${esc(m.id)}" id="p-${esc(m.id)}" maxlength="30" aria-label="Name"><button type="button" class="del code" data-act="code" data-id="${esc(m.id)}" title="Make a one-time setup code">Code</button><button type="button" class="del ${S.pendingDel === "m:" + m.id ? "confirm" : ""}" data-act="rm" data-id="${esc(m.id)}">${S.pendingDel === "m:" + m.id ? "Remove?" : "Remove"}</button></div>`).join("");
     if (pEl.dataset.h !== pHTML && !pEl.contains(document.activeElement)) { pEl.innerHTML = pHTML; pEl.dataset.h = pHTML; }
     $("people-count").textContent = S.members.length ? `${S.members.length} ${S.members.length === 1 ? "person" : "people"}` : "";
   }
@@ -669,6 +676,19 @@
       }
       if (S.pendingDel === id) { S.pendingDel = null; await deleteEntry(id); }
       else { S.pendingDel = id; render(); setTimeout(() => { if (S.pendingDel === id) { S.pendingDel = null; render(); } }, 4000); }
+    } else if (a.dataset.act === "code") {
+      const id = a.dataset.id;
+      const make = async () => {
+        try {
+          const r = await call({ action: "issueCode", member: id });
+          apply(r); render();
+          const box = $("code-msg");
+          box.innerHTML = `Setup code for ${esc(nameOf(id))}: <b>${esc(r.code || "")}</b><br>Send it to them privately. It works once, and any old PIN of theirs is now cleared.`;
+          box.hidden = false;
+        } catch (e) { failed(e, "write", make); }
+      };
+      if (S.mode === "demo") return;
+      if (needsAdmin()) showAdmin(`Making a setup code for ${nameOf(id)} needs the admin PIN.`, make); else make();
     } else if (a.dataset.act === "rm") {
       const id = a.dataset.id;
       const used = S.entries.some((e) => e.paidBy === id || e.member === id || e.from === id || e.to === id || (e.split || []).includes(id));
