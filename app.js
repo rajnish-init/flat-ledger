@@ -34,6 +34,8 @@
     tab: "expense",
     month: "all",
     person: "all",
+    former: [],          // flatmates who moved out: kept so old entries keep their name and maths
+    formerKnown: false,  // true once the server is new enough to keep moved-out flatmates
     pendingDel: null,
     peopleOpen: false,
     ledgerLimit: 25,
@@ -65,6 +67,8 @@
   }
   function apply(data) {
     S.members = data.members || [];
+    S.formerKnown = Array.isArray(data.former);
+    S.former = data.former || [];
     S.entries = data.entries || [];
     S.deleted = data.deleted || [];
     S.log = data.log || [];
@@ -73,7 +77,7 @@
     S.lastSync = Date.now();
     S.mode = "synced";
     hideBanner();
-    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, entries: S.entries, deleted: S.deleted, log: S.log, at: S.lastSync }));
+    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, former: S.former, formerKnown: S.formerKnown, entries: S.entries, deleted: S.deleted, log: S.log, at: S.lastSync }));
   }
   function failed(err, during, retry) {
     if (err && err.code === "pin") { showGate(pin ? "That PIN didn't work. Ask whoever set up the ledger." : ""); return; }
@@ -105,7 +109,7 @@
   // Optimistic write: change the screen now, then save; the server's reply becomes the truth.
   async function write(payload, localChange) {
     localChange();
-    if (S.mode === "demo") { lsSet(DEMO_KEY, JSON.stringify({ members: S.members, entries: S.entries, deleted: S.deleted })); render(); return true; }
+    if (S.mode === "demo") { lsSet(DEMO_KEY, JSON.stringify({ members: S.members, former: S.former, entries: S.entries, deleted: S.deleted })); render(); return true; }
     S.busy++; render();
     let ok = true;
     try { apply(await call(payload)); } catch (e) { ok = false; failed(e, "write", () => write(payload, localChange)); }
@@ -139,7 +143,11 @@
       S.entries = S.entries.map((x) => (x.id === id ? { ...x, status: "confirmed" } : x));
     }
   });
-  const saveMembers = (members) => write({ action: "saveMembers", members }, () => { S.members = members; });
+  const saveMembers = (members) => write({ action: "saveMembers", members }, () => {
+    const ids = members.map((m) => m.id);
+    S.former = S.former.concat(S.members.filter((m) => !ids.includes(m.id)).map((m) => ({ ...m, left: Date.now() })));
+    S.members = members;
+  });
 
   // ---------- admin PIN ----------
   const isOld = (e) => (Date.now() + S.serverOffset) - (Number(e.createdAt) || 0) > S.freeMs;
@@ -211,13 +219,14 @@
   function hideBanner() { $("banner").hidden = true; }
 
   // ---------- maths ----------
-  const nameOf = (id) => id === KITTY ? "Kitty" : (S.members.find((m) => m.id === id)?.name || "Removed person");
-  const allIds = () => S.members.map((m) => m.id);
+  const nameOf = (id) => id === KITTY ? "Kitty" : (S.members.find((m) => m.id === id)?.name || S.former.find((m) => m.id === id)?.name || "Removed person");
+  const allIds = () => S.members.map((m) => m.id);                       // living here now
+  const knownIds = () => allIds().concat(S.former.map((m) => m.id));     // plus those who moved out
 
   const isPending = (e) => e.type === "payment" && e.status === "pending";
   function compute(includePending) {
     const b = {};
-    S.members.forEach((m) => (b[m.id] = { adv: 0, paid: 0, share: 0, sent: 0, recv: 0 }));
+    S.members.concat(S.former).forEach((m) => (b[m.id] = { adv: 0, paid: 0, share: 0, sent: 0, recv: 0 }));
     let kittyIn = 0, kittyOut = 0, spent = 0;
     for (const e of S.entries) {
       const amt = Number(e.amount) || 0;
@@ -242,7 +251,8 @@
   }
 
   function settle(c) {
-    const nets = S.members.map((m) => ({ id: m.id, net: c.b[m.id].net }));
+    const nets = S.members.map((m) => ({ id: m.id, net: c.b[m.id].net }))
+      .concat(S.former.filter((m) => Math.abs(c.b[m.id].net) > 0.009).map((m) => ({ id: m.id, net: c.b[m.id].net })));
     nets.push({ id: KITTY, net: -c.kitty });
     const kLast = (a, b) => (a.id === KITTY) - (b.id === KITTY) || b.net - a.net;
     const cred = nets.filter((n) => n.net > 0.009).map((n) => ({ ...n })).sort(kLast);
@@ -329,9 +339,9 @@
   // Names of flatmates left out of an expense's split ([] when split among everyone).
   function excludedOf(e) {
     if (!e || e.type !== "expense") return [];
-    const ids = allIds();
-    const split = (e.split || []).filter((id) => ids.includes(id));
-    return split.length ? ids.filter((id) => !split.includes(id)).map(nameOf) : [];
+    const known = knownIds();
+    const split = (e.split || []).filter((id) => known.includes(id));
+    return split.length ? allIds().filter((id) => !split.includes(id)).map(nameOf) : [];
   }
   const exclPill = (names) => names.length ? ` <span class="excl">(excl. ${esc(names.join(", "))})</span>` : "";
 
@@ -515,9 +525,9 @@
         }
         let cls = "", badge = "", desc = "", meta = "", tag = "";
         if (e.type === "expense") {
-          const ids = allIds();
-          let split = (e.split || []).filter((id) => ids.includes(id));
-          if (!split.length) split = ids;
+          const known = knownIds();
+          let split = (e.split || []).filter((id) => known.includes(id));
+          if (!split.length) split = allIds();
           const left = excludedOf(e);
           desc = e.desc || "Expense";
           tag = exclPill(left);
@@ -602,7 +612,13 @@
     } else if (a.dataset.act === "rm") {
       const id = a.dataset.id;
       const used = S.entries.some((e) => e.paidBy === id || e.member === id || e.from === id || e.to === id || (e.split || []).includes(id));
-      if (used) { $("people-err").textContent = `${nameOf(id)} is in the ledger already. Delete their entries first, or keep them until you settle up.`; return; }
+      if (used) {
+        if (S.mode !== "demo" && !S.formerKnown) { $("people-err").textContent = `To remove ${nameOf(id)} and keep their past entries, the Apps Script needs updating first (see the README).`; return; }
+        const net = compute().b[id]?.net || 0;
+        const waiting = S.entries.some((e) => isPending(e) && (e.from === id || e.to === id));
+        if (waiting) { $("people-err").textContent = `${nameOf(id)} has a payment waiting to be confirmed. Confirm or reject it first.`; return; }
+        if (Math.abs(net) > 0.5) { $("people-err").textContent = `${nameOf(id)} isn't settled yet: ${net > 0 ? "is owed " + money(net) : "owes " + money(-net)}. Settle up first, then remove.`; return; }
+      }
       $("people-err").textContent = "";
       if (needsAdmin()) { showAdmin(`Removing ${nameOf(id)} needs the admin PIN.`, () => { S.pendingDel = "m:" + id; render(); }); return; }
       const key = "m:" + id;
@@ -682,10 +698,10 @@
   // ---------- start ----------
   ["e-date", "a-date", "p-date"].forEach((id) => ($(id).value = today()));
   if (S.mode === "demo") {
-    try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.entries = d.entries || []; S.deleted = d.deleted || []; } } catch {}
+    try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.former = d.former || []; S.entries = d.entries || []; S.deleted = d.deleted || []; } } catch {}
     render();
   } else {
-    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.entries = c.entries || []; S.deleted = c.deleted || []; S.log = c.log || []; S.lastSync = c.at || 0; } } catch {}
+    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.former = c.former || []; S.formerKnown = !!c.formerKnown; S.entries = c.entries || []; S.deleted = c.deleted || []; S.log = c.log || []; S.lastSync = c.at || 0; } } catch {}
     render();
     refresh();
     setInterval(() => { if (document.visibilityState === "visible" && !S.busy) refresh(); else render(); }, POLL_MS);

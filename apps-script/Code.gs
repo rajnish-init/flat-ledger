@@ -11,7 +11,7 @@ const ADMIN_PIN = "";
 
 const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry within 15 minutes
 
-const MEMBER_COLS = ["id", "name"];
+const MEMBER_COLS = ["id", "name", "left"]; // "left": when they moved out (kept so old entries keep their name)
 const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy"];
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
 const TYPES = ["expense", "advance", "payment"];
@@ -87,10 +87,15 @@ function rows_(sh, cols) {
   });
 }
 
-function members_() {
+// Everyone who has ever lived in the flat, including those who moved out.
+function allMembers_() {
   return rows_(sheet_("Members", MEMBER_COLS), MEMBER_COLS)
     .filter(function (m) { return m.id !== "" && m.id != null; })
-    .map(function (m) { return { id: String(m.id), name: String(m.name) }; });
+    .map(function (m) { return { id: String(m.id), name: String(m.name), left: Number(m.left) || 0 }; });
+}
+// People living in the flat now.
+function members_() {
+  return allMembers_().filter(function (m) { return !m.left; }).map(function (m) { return { id: m.id, name: m.name }; });
 }
 
 function nameOf_(members, id) {
@@ -112,19 +117,20 @@ function describe_(e, members) {
 // "split among all 6 (₹6 each)" or "split 4 ways (₹9 each) · excluding Amit, Priya"
 function splitText_(e, members) {
   const ids = members.map(function (m) { return m.id; });
+  const current = members.filter(function (m) { return !m.left; });
   let split = (e.split || []).filter(function (id) { return ids.indexOf(id) >= 0; });
-  if (!split.length) split = ids;
+  if (!split.length) split = current.map(function (m) { return m.id; });
   const n = split.length;
   if (!n) return "split among everyone";
   const each = " (" + money_(e.amount / n) + " each)";
-  const left = members.filter(function (m) { return split.indexOf(m.id) < 0; }).map(function (m) { return m.name; });
+  const left = current.filter(function (m) { return split.indexOf(m.id) < 0; }).map(function (m) { return m.name; });
   if (!left.length) return "split among all " + n + each;
   return "split " + n + " way" + (n === 1 ? "" : "s") + each + " · excluding " + left.join(", ");
 }
 
 function log_(by, action, details, entryId) {
   const sh = sheet_("Log", LOG_COLS);
-  const who = by ? nameOf_(members_(), by) : "Someone";
+  const who = by ? nameOf_(allMembers_(), by) : "Someone";
   sh.appendRow([new Date(), who, action, details, entryId || ""]);
 }
 
@@ -158,7 +164,9 @@ function readAll_() {
       return { time: r[0] instanceof Date ? r[0].getTime() : Number(r[0]) || 0, who: String(r[1]), action: String(r[2]), details: String(r[3]), entryId: String(r[4]) };
     });
   }
-  return { members: members_(), entries: entries, deleted: deleted.slice(0, 50), log: log, now: Date.now(), freeDeleteMs: FREE_DELETE_MS };
+  const all = allMembers_();
+  const former = all.filter(function (m) { return m.left; }).map(function (m) { return { id: m.id, name: m.name, left: m.left }; });
+  return { members: members_(), former: former, entries: entries, deleted: deleted.slice(0, 50), log: log, now: Date.now(), freeDeleteMs: FREE_DELETE_MS };
 }
 
 function clean_(s, max) { return String(s == null ? "" : s).slice(0, max || 80); }
@@ -188,7 +196,7 @@ function addEntries_(list, by) {
   });
   const sh = sheet_("Entries", ENTRY_COLS);
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, ENTRY_COLS.length).setValues(rows);
-  const members = members_();
+  const members = allMembers_();
   rows.forEach(function (r) {
     const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], status: r[13] });
     let action = e.type === "expense" ? "Expense added" : e.type === "advance" ? "Advance added" : "Marked paid";
@@ -214,7 +222,7 @@ function deleteEntry_(id, by, isAdmin) {
   }
   const col = ENTRY_COLS.indexOf("deletedAt") + 1;
   f.sh.getRange(f.row._row, col, 1, 2).setValues([[Date.now(), by]]);
-  log_(by, "Deleted", describe_(entryFromRow_(f.row), members_()), id);
+  log_(by, "Deleted", describe_(entryFromRow_(f.row), allMembers_()), id);
   return null;
 }
 
@@ -224,14 +232,15 @@ function restoreEntry_(id, by) {
   const col = ENTRY_COLS.indexOf("deletedAt") + 1;
   f.sh.getRange(f.row._row, col, 1, 2).setValues([["", ""]]);
   if (f.row.status === "rejected") f.sh.getRange(f.row._row, ENTRY_COLS.indexOf("status") + 1).setValue("pending");
-  log_(by, "Restored", describe_(entryFromRow_(f.row), members_()), id);
+  log_(by, "Restored", describe_(entryFromRow_(f.row), allMembers_()), id);
 }
 
 function saveMembers_(list, by, isAdmin) {
   if (!Array.isArray(list)) return "bad_request";
   const next = list.slice(0, 20).filter(function (m) { return m && m.id && m.name; })
     .map(function (m) { return { id: clean_(m.id, 40), name: clean_(m.name, 30) }; });
-  const prev = members_();
+  const all = allMembers_();
+  const prev = all.filter(function (m) { return !m.left; });
   const nextIds = next.map(function (m) { return m.id; });
   const removed = prev.filter(function (m) { return nextIds.indexOf(m.id) < 0; });
   if (removed.length && !isAdmin) return "admin";
@@ -239,14 +248,20 @@ function saveMembers_(list, by, isAdmin) {
   const sh = sheet_("Members", MEMBER_COLS);
   const last = sh.getLastRow();
   if (last > 1) sh.getRange(2, 1, last - 1, MEMBER_COLS.length).clearContent();
-  if (next.length) sh.getRange(2, 1, next.length, MEMBER_COLS.length).setValues(next.map(function (m) { return [m.id, m.name]; }));
+  // Never drop anyone: people who were removed are kept with a "left" date, so old entries keep their name.
+  const now = Date.now();
+  const removedIds = removed.map(function (m) { return m.id; });
+  const keep = all.filter(function (m) { return nextIds.indexOf(m.id) < 0; })
+    .map(function (m) { return [m.id, m.name, m.left || (removedIds.indexOf(m.id) >= 0 ? now : "")]; });
+  const rows = next.map(function (m) { return [m.id, m.name, ""]; }).concat(keep);
+  if (rows.length) sh.getRange(2, 1, rows.length, MEMBER_COLS.length).setValues(rows);
 
   next.forEach(function (m) {
     const old = prev.filter(function (p) { return p.id === m.id; })[0];
     if (!old) log_(by, "Added flatmate", m.name, "");
     else if (old.name !== m.name) log_(by, "Renamed flatmate", old.name + " → " + m.name, "");
   });
-  removed.forEach(function (m) { log_(by, "Removed flatmate", m.name, ""); });
+  removed.forEach(function (m) { log_(by, "Removed flatmate", m.name + " · moved out, past entries kept", ""); });
   return null;
 }
 
@@ -255,7 +270,7 @@ function confirmPayment_(id, decision, by, isAdmin) {
   const f = findEntry_(id);
   if (!f || f.row.type !== "payment" || f.row.status !== "pending" || f.row.deletedAt) return null; // already handled
   if (String(f.row.to) !== by && !isAdmin) return "not_receiver";
-  const members = members_();
+  const members = allMembers_();
   const e = entryFromRow_(f.row);
   f.sh.getRange(f.row._row, ENTRY_COLS.indexOf("status") + 1).setValue(decision);
   if (decision === "rejected") {
