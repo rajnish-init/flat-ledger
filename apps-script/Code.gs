@@ -11,7 +11,7 @@ const ADMIN_PIN = "";
 
 const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry within 15 minutes
 
-const MEMBER_COLS = ["id", "name", "left"]; // "left": when they moved out (kept so old entries keep their name)
+const MEMBER_COLS = ["id", "name", "left", "pinHash"]; // pinHash: each person's own PIN (hashed). Clear the cell to reset it. // "left": when they moved out (kept so old entries keep their name)
 const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy"];
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
 const TYPES = ["expense", "advance", "payment"];
@@ -26,7 +26,12 @@ function doPost(e) {
   if (FLAT_PIN && String(req.pin || "") !== String(FLAT_PIN)) return json_({ ok: false, error: "pin" });
 
   const isAdmin = !!ADMIN_PIN && String(req.adminPin || "") === String(ADMIN_PIN);
-  const by = clean_(req.by, 40);
+  let by = clean_(req.by, 40);
+  // Who is this, really? A name only counts if that person's own PIN matches.
+  const meCheck = by ? checkMe_(by, req.myPin) : "none";
+  const writes = ["add", "delete", "restore", "confirm", "saveMembers"];
+  if (by && meCheck !== "ok" && writes.indexOf(req.action) >= 0 && !isAdmin) return json_({ ok: false, error: "me_pin" });
+  if (meCheck !== "ok" && !isAdmin) by = ""; // unverified names aren't recorded
 
   const lock = LockService.getScriptLock();
   try {
@@ -38,6 +43,8 @@ function doPost(e) {
     else if (req.action === "confirm") err = confirmPayment_(String(req.id || ""), req.decision === "reject" ? "rejected" : "confirmed", by, isAdmin);
     else if (req.action === "saveMembers") err = saveMembers_(req.members || [], by, isAdmin);
     else if (req.action === "checkAdmin") err = isAdmin ? null : "admin";
+    else if (req.action === "claim") err = claimMe_(clean_(req.by, 40), String(req.myPin || ""));
+    else if (req.action === "resetPin") err = isAdmin ? resetPin_(clean_(req.member, 40), clean_(req.by, 40)) : "admin";
     else if (req.action !== "get") err = "bad_action";
     if (err) return json_({ ok: false, error: err });
     return json_({ ok: true, admin: isAdmin, ...readAll_() });
@@ -87,15 +94,49 @@ function rows_(sh, cols) {
   });
 }
 
+// ---------- personal PINs ----------
+function hashPin_(id, p) {
+  return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, "flat-ledger:" + id + ":" + p));
+}
+function memberRow_(id) {
+  const sh = sheet_("Members", MEMBER_COLS);
+  const r = rows_(sh, MEMBER_COLS).filter(function (m) { return String(m.id) === id && !m.left; })[0];
+  return r ? { sh: sh, row: r } : null;
+}
+// "ok" when the PIN matches; "unset" when this person hasn't made one yet; "bad" otherwise.
+function checkMe_(id, p) {
+  const f = memberRow_(id);
+  if (!f) return "bad";
+  if (!f.row.pinHash) return "unset";
+  return String(f.row.pinHash) === hashPin_(id, String(p || "")) ? "ok" : "bad";
+}
+// First time: sets the person's PIN. After that: checks it.
+function claimMe_(id, p) {
+  const f = memberRow_(id);
+  if (!f) return "bad_request";
+  if (f.row.pinHash) return String(f.row.pinHash) === hashPin_(id, p) ? null : "me_pin";
+  if (!/^\d{4,8}$/.test(p)) return "pin_format";
+  f.sh.getRange(f.row._row, MEMBER_COLS.indexOf("pinHash") + 1).setValue(hashPin_(id, p));
+  log_(id, "Set personal PIN", nameOf_(allMembers_(), id), "");
+  return null;
+}
+function resetPin_(id, by) {
+  const f = memberRow_(id);
+  if (!f) return "bad_request";
+  f.sh.getRange(f.row._row, MEMBER_COLS.indexOf("pinHash") + 1).setValue("");
+  log_(by, "Reset personal PIN", nameOf_(allMembers_(), id), "");
+  return null;
+}
+
 // Everyone who has ever lived in the flat, including those who moved out.
 function allMembers_() {
   return rows_(sheet_("Members", MEMBER_COLS), MEMBER_COLS)
     .filter(function (m) { return m.id !== "" && m.id != null; })
-    .map(function (m) { return { id: String(m.id), name: String(m.name), left: Number(m.left) || 0 }; });
+    .map(function (m) { return { id: String(m.id), name: String(m.name), left: Number(m.left) || 0, pinHash: String(m.pinHash || "") }; });
 }
 // People living in the flat now.
 function members_() {
-  return allMembers_().filter(function (m) { return !m.left; }).map(function (m) { return { id: m.id, name: m.name }; });
+  return allMembers_().filter(function (m) { return !m.left; }).map(function (m) { return { id: m.id, name: m.name, hasPin: !!m.pinHash }; });
 }
 
 function nameOf_(members, id) {
@@ -252,8 +293,9 @@ function saveMembers_(list, by, isAdmin) {
   const now = Date.now();
   const removedIds = removed.map(function (m) { return m.id; });
   const keep = all.filter(function (m) { return nextIds.indexOf(m.id) < 0; })
-    .map(function (m) { return [m.id, m.name, m.left || (removedIds.indexOf(m.id) >= 0 ? now : "")]; });
-  const rows = next.map(function (m) { return [m.id, m.name, ""]; }).concat(keep);
+    .map(function (m) { return [m.id, m.name, m.left || (removedIds.indexOf(m.id) >= 0 ? now : ""), m.pinHash]; });
+  const hashOf = function (id) { const o = all.filter(function (m) { return m.id === id; })[0]; return o ? o.pinHash : ""; };
+  const rows = next.map(function (m) { return [m.id, m.name, "", hashOf(m.id)]; }).concat(keep);
   if (rows.length) sh.getRange(2, 1, rows.length, MEMBER_COLS.length).setValues(rows);
 
   next.forEach(function (m) {

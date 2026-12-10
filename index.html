@@ -183,6 +183,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 .status { cursor: pointer; font-family: var(--font-body); }
 .gate { position: fixed; inset: 0; z-index: 30; background: var(--paper); display: grid; place-items: center; padding: 24px max(16px, env(safe-area-inset-left, 0px)); }
 .gate .card { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 12px; }
+#who-form { display: flex; flex-direction: column; gap: 10px; }
+#who-label { font-weight: 600; font-size: 0.92rem; }
 .gate input[type="password"] { font-size: 1.4rem; letter-spacing: 0.3em; text-align: center; }
 .demo-note { margin-bottom: 16px; }
 .gate.soft { background: rgb(14 19 34 / 0.55); }
@@ -369,12 +371,21 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 <div class="gate soft" id="who-gate" hidden>
   <div class="card">
     <h2>Whose phone is this?</h2>
-    <p class="hint">Your name is shown next to every entry you add or delete, so everyone can see who changed what. You only pick it once.</p>
+    <p class="hint" id="who-hint">Pick your name, then type your own PIN. It proves it's really you when you confirm a payment or delete something.</p>
     <div class="chips" id="who-chips"></div>
+    <form id="who-form" autocomplete="off" hidden>
+      <label for="who-pin" id="who-label">Your PIN</label>
+      <input type="password" id="who-pin" inputmode="numeric" pattern="[0-9]*" maxlength="8" aria-describedby="who-err">
+      <p class="err" id="who-err"></p>
+      <div class="btn-row">
+        <button class="btn ghost" type="button" id="who-forgot">Forgot PIN?</button>
+        <button class="btn" type="submit" id="who-submit">Continue</button>
+      </div>
+    </form>
     <button type="button" class="linkbtn" id="who-skip" style="align-self:flex-start">Not now</button>
   </div>
 </div>
 <script src="config.js?v=5"></script>
-<script src="app.js?v=10"></script>
+<script src="app.js?v=11"></script>
 </body>
 </html>

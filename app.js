@@ -50,6 +50,8 @@
   const lsDel = (k) => { try { localStorage.removeItem(k); } catch {} };
   let adminPin = lsGet(ADMIN_KEY) || ssGet(ADMIN_KEY) || "";
   let me = lsGet(ID_KEY) || "";
+  const MYPIN_KEY = "flat-ledger-mypin";
+  let myPin = lsGet(MYPIN_KEY) || "";
   let afterAdmin = null; // action waiting for the admin PIN
 
   // ---------- backend ----------
@@ -57,7 +59,7 @@
     const res = await fetch(API, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids a CORS preflight
-      body: JSON.stringify({ ...payload, pin, by: me, adminPin }),
+      body: JSON.stringify({ by: me, myPin, ...payload, pin, adminPin }),
       redirect: "follow",
     });
     if (!res.ok) throw new Error("http " + res.status);
@@ -83,6 +85,11 @@
     if (err && err.code === "pin") { showGate(pin ? "That PIN didn't work. Ask whoever set up the ledger." : ""); return; }
     if (err && err.code === "not_receiver") {
       showBanner("Only the person who received the money can confirm it. Check that \"You:\" at the top shows the right name.");
+      return;
+    }
+    if (err && err.code === "me_pin") {
+      myPin = ""; lsDel(MYPIN_KEY);
+      showWho(me, "Type your PIN to continue. It keeps others from making changes in your name.");
       return;
     }
     if (err && err.code === "not_owner") {
@@ -186,18 +193,67 @@
   });
 
   // ---------- whose phone ----------
-  function showWho() {
-    $("who-chips").innerHTML = S.members.map((m) => `<button type="button" class="chip" data-who="${esc(m.id)}" aria-pressed="${m.id === me}">${esc(m.name)}</button>`).join("");
+  let whoPick = "";
+  function showWho(pick, msg) {
+    whoPick = pick && S.members.some((m) => m.id === pick) ? pick : "";
+    $("who-chips").innerHTML = S.members.map((m) => `<button type="button" class="chip" data-who="${esc(m.id)}" aria-pressed="${m.id === (whoPick || me)}">${esc(m.name)}</button>`).join("");
     $("who-gate").hidden = false;
+    whoStep(msg);
   }
-  $("who-skip").addEventListener("click", () => { S.whoDismissed = true; $("who-gate").hidden = true; });
-  $("who-chips").addEventListener("click", (ev) => {
-    const b = ev.target.closest("[data-who]"); if (!b) return;
-    me = b.dataset.who; lsSet(ID_KEY, me);
+  function whoStep(msg) {
+    const m = S.members.find((x) => x.id === whoPick);
+    const demo = S.mode === "demo";
+    $("who-form").hidden = !m || demo;
+    $("who-err").textContent = msg || "";
+    if (!m || demo) return;
+    $("who-label").textContent = m.hasPin ? `${m.name}'s PIN` : `Create a PIN for ${m.name} (4 to 8 digits). Keep it to yourself.`;
+    $("who-forgot").hidden = !m.hasPin;
+    $("who-pin").value = "";
+    setTimeout(() => $("who-pin").focus(), 50);
+  }
+  function setMe(id, p) {
+    me = id; lsSet(ID_KEY, me);
+    myPin = p || ""; if (myPin) lsSet(MYPIN_KEY, myPin); else lsDel(MYPIN_KEY);
     if (!lsGet(ME_KEY)) lsSet(ME_KEY, me);
     S.exp.paidBy = null; S.paste.paidBy = null;
     $("who-gate").hidden = true;
     render();
+  }
+  $("who-skip").addEventListener("click", () => { S.whoDismissed = true; $("who-gate").hidden = true; });
+  $("who-chips").addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-who]"); if (!b) return;
+    if (S.mode === "demo") { setMe(b.dataset.who, ""); return; }
+    whoPick = b.dataset.who;
+    document.querySelectorAll("#who-chips [data-who]").forEach((c) => c.setAttribute("aria-pressed", String(c.dataset.who === whoPick)));
+    whoStep();
+  });
+  $("who-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const p = $("who-pin").value.trim();
+    const m = S.members.find((x) => x.id === whoPick);
+    if (!m) return;
+    if (!/^\d{4,8}$/.test(p)) { $("who-err").textContent = "Use 4 to 8 digits."; return; }
+    const btn = $("who-submit"); btn.disabled = true;
+    try {
+      apply(await call({ action: "claim", by: m.id, myPin: p }));
+      setMe(m.id, p);
+      flash(m.hasPin ? `Welcome back, ${m.name}.` : `PIN set. This phone is now ${m.name}'s.`);
+    } catch (e) {
+      $("who-err").textContent = e && e.code === "me_pin" ? "That PIN is wrong."
+        : e && e.code === "bad_action" ? "The Apps Script needs updating before PINs work (see the README)."
+        : "Couldn't check the PIN. Check your internet and try again.";
+    }
+    btn.disabled = false;
+  });
+  $("who-forgot").addEventListener("click", () => {
+    const m = S.members.find((x) => x.id === whoPick); if (!m) return;
+    $("who-gate").hidden = true;
+    const doReset = async () => {
+      try { apply(await call({ action: "resetPin", member: m.id })); flash(`${m.name}'s PIN was cleared. Pick a new one.`); }
+      catch (e) { failed(e, "write"); return; }
+      showWho(m.id);
+    };
+    if (adminPin) doReset(); else showAdmin(`Resetting ${m.name}'s PIN needs the admin PIN.`, doReset);
   });
 
   // ---------- PIN gate ----------
@@ -411,7 +467,11 @@
     const meValid = S.members.some((m) => m.id === me);
     $("me-chip").hidden = noPeople;
     $("me-chip").textContent = meValid ? `You: ${nameOf(me)}` : "Who are you?";
-    if (!meValid && !noPeople && S.mode === "synced" && !S.whoDismissed && $("who-gate").hidden && $("gate").hidden) showWho();
+    const pinsOn = S.members.some((m) => "hasPin" in m); // the Apps Script supports personal PINs
+    if (!noPeople && S.mode === "synced" && !S.whoDismissed && $("who-gate").hidden && $("gate").hidden && $("admin-gate").hidden) {
+      if (!meValid) showWho();
+      else if (pinsOn && !myPin) { S.whoDismissed = true; showWho(me); }
+    }
     renderActivity();
 
     $("totals").textContent = S.entries.length ? `Total spent ${money(c.spent)}` : "";
