@@ -282,7 +282,7 @@
   const isPending = (e) => e.type === "payment" && e.status === "pending";
   function compute(includePending) {
     const b = {};
-    S.members.concat(S.former).forEach((m) => (b[m.id] = { adv: 0, paid: 0, share: 0, sent: 0, recv: 0 }));
+    S.members.concat(S.former).forEach((m) => (b[m.id] = { adv: 0, paid: 0, share: 0, sent: 0, recv: 0, adj: 0 }));
     let kittyIn = 0, kittyOut = 0, spent = 0;
     for (const e of S.entries) {
       const amt = Number(e.amount) || 0;
@@ -296,13 +296,20 @@
       } else if (e.type === "advance") {
         kittyIn += amt;
         if (b[e.member]) b[e.member].adv += amt;
+      } else if (e.type === "writeoff") {
+        // Someone left with balance `amt` (+ owed to them, − they owed). They go to 0;
+        // the people in `split` each take amt / n, so the total across everyone is unchanged.
+        const split = (e.split || []).filter((id) => b[id] && id !== e.member);
+        if (!split.length) continue;
+        if (b[e.member]) b[e.member].adj -= amt;
+        split.forEach((id) => (b[id].adj += amt / split.length));
       } else if (e.type === "payment") {
         if (isPending(e) && !includePending) continue;
         if (e.from === KITTY) kittyOut += amt; else if (b[e.from]) b[e.from].sent += amt;
         if (e.to === KITTY) kittyIn += amt; else if (b[e.to]) b[e.to].recv += amt;
       }
     }
-    for (const id in b) { const x = b[id]; x.net = x.adv + x.paid + x.sent - x.share - x.recv; }
+    for (const id in b) { const x = b[id]; x.net = x.adv + x.paid + x.sent - x.share - x.recv + x.adj; }
     return { b, kitty: kittyIn - kittyOut, kittyIn, kittyOut, spent };
   }
 
@@ -423,8 +430,8 @@
     let h = "";
     if (S.actOpen && S.actTab === "deleted") {
       h = S.deleted.length ? S.deleted.slice(0, 30).map((e) => {
-        const what = e.type === "expense" ? (e.desc || "Expense") : e.type === "advance" ? `Advance from ${nameOf(e.member)}` : `${nameOf(e.from)} → ${nameOf(e.to)}`;
-        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(e.amount)}${exclPill(excludedOf(e))}<span class="meta">${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
+        const what = e.type === "expense" ? (e.desc || "Expense") : e.type === "advance" ? `Advance from ${nameOf(e.member)}` : e.type === "writeoff" ? `${nameOf(e.member)} moved out` : `${nameOf(e.from)} → ${nameOf(e.to)}`;
+        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(Math.abs(Number(e.amount) || 0))}${exclPill(excludedOf(e))}<span class="meta">${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
           <button type="button" class="btn small ghost" data-act="restore" data-id="${esc(e.id)}">Restore</button></div>`;
       }).join("") : `<p class="empty">Nothing deleted. Deleted entries show up here so they can be restored.</p>`;
     } else if (!connected) {
@@ -491,6 +498,7 @@
         parts.push(`Share ${money(x.share)}`);
         const settled = x.sent - x.recv;
         if (Math.abs(settled) > 0.009) parts.push(`${settled > 0 ? "Settled out" : "Settled in"} ${money(settled)}`);
+        if (Math.abs(x.adj) > 0.009) parts.push(`Moved-out share ${x.adj > 0 ? "+" : "−"}${money(Math.abs(x.adj))}`);
         return `<div class="bal ${cls}"><span class="who">${esc(m.name)}</span><span class="tag">${tag}</span><span class="net num">${cls === "zero" ? "₹0" : money(n)}</span><span class="brk num">${parts.join(" · ")}</span></div>`;
       }).join("");
       const kshort = c.kitty < -0.009;
@@ -592,6 +600,11 @@
           desc = e.desc || "Expense";
           tag = exclPill(left);
           meta = `Paid by ${nameOf(e.paidBy)} · ${left.length ? `split ${split.length} ways · ${money(e.amount / split.length)} each` : `split among all ${split.length} · ${money(e.amount / (split.length || 1))} each`}`;
+        } else if (e.type === "writeoff") {
+          const n = (e.split || []).length || 1, a = Math.abs(Number(e.amount) || 0);
+          cls = "pay"; badge = "Left";
+          desc = `${nameOf(e.member)} moved out`;
+          meta = `Left ${e.amount < 0 ? "owing" : "being owed"} ${money(a)} · ${money(a / n)} ${e.amount < 0 ? "added to" : "taken off"} each of the other ${n}`;
         } else if (e.type === "advance") {
           cls = "adv"; badge = "Adv"; desc = e.desc || "Advance"; meta = `${nameOf(e.member)} put into the kitty`;
         } else {
@@ -605,7 +618,7 @@
         const btn = locked
           ? `<button type="button" class="del locked" data-act="del" data-id="${esc(e.id)}" aria-label="Locked. Deleting needs the admin PIN" title="${isOld(e) ? "Older than 15 minutes" : "Added by " + esc(nameOf(ownerOf(e)))}. Needs the admin PIN to delete">${LOCK_SVG}</button>`
           : `<button type="button" class="del ${conf ? "confirm" : ""}" data-act="del" data-id="${esc(e.id)}" aria-label="Delete entry">${conf ? "Delete?" : "✕"}</button>`;
-        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}${tag}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(e.amount)}</span>${btn}</div>`;
+        h += `<div class="ent ${cls}"><span class="badge">${badge}</span><span class="desc">${esc(desc)}${tag}<span class="meta">${esc(meta)}</span></span><span class="amt">${money(Math.abs(Number(e.amount) || 0))}</span>${btn}</div>`;
       }
       $("ledger").innerHTML = h;
     }
@@ -672,16 +685,39 @@
     } else if (a.dataset.act === "rm") {
       const id = a.dataset.id;
       const used = S.entries.some((e) => e.paidBy === id || e.member === id || e.from === id || e.to === id || (e.split || []).includes(id));
+      const net = used ? r2(compute().b[id]?.net || 0) : 0;
       if (used) {
         if (S.mode !== "demo" && !S.formerKnown) { $("people-err").textContent = `To remove ${nameOf(id)} and keep their past entries, the Apps Script needs updating first (see the README).`; return; }
-        const net = compute().b[id]?.net || 0;
         const waiting = S.entries.some((e) => isPending(e) && (e.from === id || e.to === id));
         if (waiting) { $("people-err").textContent = `${nameOf(id)} has a payment waiting to be confirmed. Confirm or reject it first.`; return; }
-        if (Math.abs(net) > 0.5) { $("people-err").textContent = `${nameOf(id)} isn't settled yet: ${net > 0 ? "is owed " + money(net) : "owes " + money(-net)}. Settle up first, then remove.`; return; }
+      }
+      const key = "m:" + id;
+      const others = allIds().filter((x) => x !== id);
+      if (Math.abs(net) > 0.009) {
+        // Not settled: the admin can still remove them, and their balance is shared equally by everyone else.
+        if (!others.length) return;
+        const each = money(Math.abs(net) / others.length);
+        const msg = net < 0
+          ? `${nameOf(id)} still owes ${money(-net)}. Removing them adds ${each} to what each of the other ${others.length} owes.`
+          : `${nameOf(id)} is still owed ${money(net)}. Removing them means they won't get it back: ${each} comes off what each of the other ${others.length} owes.`;
+        if (S.pendingDel !== key) {
+          $("people-err").textContent = `${msg} Tap Remove? again to go ahead (admin PIN needed), or settle up first.`;
+          S.pendingDel = key; render();
+          setTimeout(() => { if (S.pendingDel === key) { S.pendingDel = null; $("people-err").textContent = ""; render(); } }, 10000);
+          return;
+        }
+        S.pendingDel = null;
+        const force = async () => {
+          const n = r2(compute().b[id]?.net || 0); // fresh, in case something changed meanwhile
+          const rest = allIds().filter((x) => x !== id);
+          if (Math.abs(n) > 0.009 && !(await addEntries([{ type: "writeoff", member: id, amount: n, split: rest, desc: "Moved out", date: today() }]))) return;
+          if (await saveMembers(S.members.filter((m) => m.id !== id))) { $("people-err").textContent = ""; flash(`${nameOf(id)} removed. Their balance was shared by the other ${rest.length}.`); }
+        };
+        if (needsAdmin()) showAdmin(`${msg} This needs the admin PIN.`, force); else force();
+        return;
       }
       $("people-err").textContent = "";
       if (needsAdmin()) { showAdmin(`Removing ${nameOf(id)} needs the admin PIN.`, () => { S.pendingDel = "m:" + id; render(); }); return; }
-      const key = "m:" + id;
       if (S.pendingDel === key) { S.pendingDel = null; saveMembers(S.members.filter((m) => m.id !== id)); }
       else { S.pendingDel = key; render(); setTimeout(() => { if (S.pendingDel === key) { S.pendingDel = null; render(); } }, 4000); }
     } else if (a.dataset.act === "settle") {

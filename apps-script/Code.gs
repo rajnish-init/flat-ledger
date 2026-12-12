@@ -14,7 +14,9 @@ const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry wi
 const MEMBER_COLS = ["id", "name", "left", "pinHash"]; // pinHash: each person's own PIN (hashed). Clear the cell to reset it. // "left": when they moved out (kept so old entries keep their name)
 const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy"];
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
-const TYPES = ["expense", "advance", "payment"];
+// "writeoff": the admin removed someone who wasn't settled. amount = their balance (+ owed to them, − they owed),
+// member = who left, split = the people who now share it.
+const TYPES = ["expense", "advance", "payment", "writeoff"];
 
 function doGet() {
   return json_({ ok: true, app: "flat-ledger" });
@@ -37,7 +39,7 @@ function doPost(e) {
   try {
     lock.waitLock(15000);
     let err = null;
-    if (req.action === "add") addEntries_(req.entries || [], by);
+    if (req.action === "add") err = addEntries_(req.entries || [], by, isAdmin);
     else if (req.action === "delete") err = deleteEntry_(String(req.id || ""), by, isAdmin);
     else if (req.action === "restore") restoreEntry_(String(req.id || ""), by);
     else if (req.action === "confirm") err = confirmPayment_(String(req.id || ""), req.decision === "reject" ? "rejected" : "confirmed", by, isAdmin);
@@ -149,6 +151,11 @@ function money_(n) { return "₹" + (Math.round(Number(n) * 100) / 100); }
 
 function describe_(e, members) {
   if (e.type === "expense") return (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy) + " · " + splitText_(e, members);
+  if (e.type === "writeoff") {
+    const n = (e.split || []).length || 1, amt = Math.abs(Number(e.amount));
+    return nameOf_(members, e.member) + " left " + (e.amount < 0 ? "owing " : "being owed ") + money_(amt) + " · " +
+      (e.amount < 0 ? "added to" : "taken off") + " the other " + n + " (" + money_(amt / n) + " each)";
+  }
   if (e.type === "advance") return "Advance " + money_(e.amount) + " from " + nameOf_(members, e.member);
   if (e.from === "kitty") return "Kitty gave " + nameOf_(members, e.to) + " " + money_(e.amount);
   if (e.to === "kitty") return nameOf_(members, e.from) + " put " + money_(e.amount) + " into the kitty";
@@ -219,13 +226,14 @@ function findEntry_(id) {
   return null;
 }
 
-function addEntries_(list, by) {
+function addEntries_(list, by, isAdmin) {
+  if (!isAdmin && (list || []).some(function (e) { return e && e.type === "writeoff"; })) return "admin";
   if (!Array.isArray(list)) return;
   const now = Date.now();
   const clean = list.slice(0, 100).filter(function (e) {
-    return e && TYPES.indexOf(e.type) >= 0 && Number(e.amount) > 0;
+    return e && TYPES.indexOf(e.type) >= 0 && (e.type === "writeoff" ? Number(e.amount) !== 0 && isFinite(Number(e.amount)) : Number(e.amount) > 0);
   });
-  if (!clean.length) return;
+  if (!clean.length) return null;
   const rows = clean.map(function (e, i) {
     return [
       clean_(e.id, 40) || Utilities.getUuid(), e.type, clean_(e.date, 10), Math.round(Number(e.amount) * 100) / 100,
@@ -240,7 +248,7 @@ function addEntries_(list, by) {
   const members = allMembers_();
   rows.forEach(function (r) {
     const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], status: r[13] });
-    let action = e.type === "expense" ? "Expense added" : e.type === "advance" ? "Advance added" : "Marked paid";
+    let action = e.type === "expense" ? "Expense added" : e.type === "advance" ? "Advance added" : e.type === "writeoff" ? "Balance shared out" : "Marked paid";
     let details = describe_(e, members);
     if (e.status === "pending") details += " · waiting for " + nameOf_(members, e.to) + " to confirm";
     log_(by, action, details, r[0]);

@@ -43,6 +43,7 @@ window.FLAT_LEDGER_API = "https://script.google.com/macros/s/AKfy..../exec";
 - **Forgot a personal PIN:** tap **Forgot PIN?** and enter the admin PIN, or clear that person's `pinHash` cell in the Members tab. They then pick a new one.
 - **Settling up needs both sides:** when A taps **Mark paid** for "A pays B", the payment waits for B. B's phone shows "Did you get this money?" at the top. It only counts in the balances after B taps **Yes, got it**. If B taps **No**, it's cancelled and shows as rejected in the activity. Payments to or from the kitty don't need confirming. With the admin PIN unlocked, you can confirm on someone's behalf.
 - **Someone moving out:** settle up first, so their balance is ₹0 and no payment is waiting to be confirmed. Then tap **Remove** (needs the admin PIN). Their past entries stay in the copy with their name, and nobody's balance changes. In the Sheet they stay in the Members tab with a `left` date.
+- **Removing someone who hasn't settled (admin only):** tap **Remove** twice and enter the admin PIN. Whatever they still owe (or are owed) is shared equally by everyone left: if they owed ₹300 and 5 remain, each of the 5 owes ₹60 more; if they were owed ₹300, each owes ₹60 less and the leaver doesn't get it back. This shows in the copy as "<name> moved out", and it can be deleted with the admin PIN to undo it.
 - **Last resort:** in the Sheet, use **File → Version history** to go back to any earlier state.
 
 ## Good to know
