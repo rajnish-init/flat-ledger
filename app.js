@@ -626,7 +626,9 @@
     // people
     const pEl = $("people");
     const pHTML = S.members.map((m) => `<div class="person"><input type="text" value="${esc(m.name)}" data-pid="${esc(m.id)}" id="p-${esc(m.id)}" maxlength="30" aria-label="Name"><button type="button" class="del ${S.pendingDel === "m:" + m.id ? "confirm" : ""}" data-act="rm" data-id="${esc(m.id)}">${S.pendingDel === "m:" + m.id ? "Remove?" : "Remove"}</button></div>`).join("");
-    if (pEl.dataset.h !== pHTML && !pEl.contains(document.activeElement)) { pEl.innerHTML = pHTML; pEl.dataset.h = pHTML; }
+    // Don't redraw while someone is typing a name (it would wipe their edit); a focused button is fine.
+    const typing = document.activeElement && document.activeElement.tagName === "INPUT" && pEl.contains(document.activeElement);
+    if (pEl.dataset.h !== pHTML && !typing) { pEl.innerHTML = pHTML; pEl.dataset.h = pHTML; }
     $("people-count").textContent = S.members.length ? `${S.members.length} ${S.members.length === 1 ? "person" : "people"}` : "";
   }
 
