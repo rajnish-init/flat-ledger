@@ -150,10 +150,12 @@
       S.entries = S.entries.map((x) => (x.id === id ? { ...x, status: "confirmed" } : x));
     }
   });
-  const saveMembers = (members) => write({ action: "saveMembers", members }, () => {
-    const ids = members.map((m) => m.id);
-    S.former = S.former.concat(S.members.filter((m) => !ids.includes(m.id)).map((m) => ({ ...m, left: Date.now() })));
-    S.members = members;
+  // One change at a time, so an out-of-date phone can't undo someone else's change.
+  const addMember = (name) => { const id = "m" + uid(); return write({ action: "member", op: "add", id, name }, () => { S.members = [...S.members, { id, name }]; }); };
+  const renameMember = (id, name) => write({ action: "member", op: "rename", id, name }, () => { S.members = S.members.map((m) => (m.id === id ? { ...m, name } : m)); });
+  const removeMember = (id) => write({ action: "member", op: "remove", id }, () => {
+    S.former = S.former.concat(S.members.filter((m) => m.id === id).map((m) => ({ ...m, left: Date.now() })));
+    S.members = S.members.filter((m) => m.id !== id);
   });
 
   // ---------- admin PIN ----------
@@ -713,14 +715,14 @@
           const n = r2(compute().b[id]?.net || 0); // fresh, in case something changed meanwhile
           const rest = allIds().filter((x) => x !== id);
           if (Math.abs(n) > 0.009 && !(await addEntries([{ type: "writeoff", member: id, amount: n, split: rest, desc: "Moved out", date: today() }]))) return;
-          if (await saveMembers(S.members.filter((m) => m.id !== id))) { $("people-err").textContent = ""; flash(`${nameOf(id)} removed. Their balance was shared by the other ${rest.length}.`); }
+          if (await removeMember(id)) { $("people-err").textContent = ""; flash(`${nameOf(id)} removed. Their balance was shared by the other ${rest.length}.`); }
         };
         if (needsAdmin()) showAdmin(`${msg} This needs the admin PIN.`, force); else force();
         return;
       }
       $("people-err").textContent = "";
       if (needsAdmin()) { showAdmin(`Removing ${nameOf(id)} needs the admin PIN.`, () => { S.pendingDel = "m:" + id; render(); }); return; }
-      if (S.pendingDel === key) { S.pendingDel = null; saveMembers(S.members.filter((m) => m.id !== id)); }
+      if (S.pendingDel === key) { S.pendingDel = null; removeMember(id); }
       else { S.pendingDel = key; render(); setTimeout(() => { if (S.pendingDel === key) { S.pendingDel = null; render(); } }, 4000); }
     } else if (a.dataset.act === "settle") {
       const t = S._tx[+a.dataset.i]; if (!t) return;
@@ -782,14 +784,14 @@
     if (S.members.some((m) => m.name.toLowerCase() === name.toLowerCase())) { $("people-err").textContent = `${name} is already in the list.`; return; }
     $("people-err").textContent = "";
     $("new-person").value = "";
-    saveMembers([...S.members, { id: "m" + uid(), name }]);
+    addMember(name);
   });
 
   $("people").addEventListener("change", (ev) => {
     const inp = ev.target.closest("[data-pid]"); if (!inp) return;
     const name = inp.value.trim();
     if (!name) { inp.value = nameOf(inp.dataset.pid); return; }
-    saveMembers(S.members.map((m) => (m.id === inp.dataset.pid ? { ...m, name } : m)));
+    if (name !== nameOf(inp.dataset.pid)) renameMember(inp.dataset.pid, name);
   });
   $("people").addEventListener("focusout", () => setTimeout(render, 0));
 

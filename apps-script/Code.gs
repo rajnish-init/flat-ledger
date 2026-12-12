@@ -31,7 +31,7 @@ function doPost(e) {
   let by = clean_(req.by, 40);
   // Who is this, really? A name only counts if that person's own PIN matches.
   const meCheck = by ? checkMe_(by, req.myPin) : "none";
-  const writes = ["add", "delete", "restore", "confirm", "saveMembers"];
+  const writes = ["add", "delete", "restore", "confirm", "saveMembers", "member"];
   if (by && meCheck !== "ok" && writes.indexOf(req.action) >= 0 && !isAdmin) return json_({ ok: false, error: "me_pin" });
   if (meCheck !== "ok" && !isAdmin) by = ""; // unverified names aren't recorded
 
@@ -44,6 +44,7 @@ function doPost(e) {
     else if (req.action === "restore") restoreEntry_(String(req.id || ""), by);
     else if (req.action === "confirm") err = confirmPayment_(String(req.id || ""), req.decision === "reject" ? "rejected" : "confirmed", by, isAdmin);
     else if (req.action === "saveMembers") err = saveMembers_(req.members || [], by, isAdmin);
+    else if (req.action === "member") err = memberOp_(String(req.op || ""), clean_(req.id, 40), clean_(req.name, 30).trim(), by, isAdmin);
     else if (req.action === "checkAdmin") err = isAdmin ? null : "admin";
     else if (req.action === "claim") err = claimMe_(clean_(req.by, 40), String(req.myPin || ""));
     else if (req.action === "resetPin") err = isAdmin ? resetPin_(clean_(req.member, 40), clean_(req.by, 40)) : "admin";
@@ -284,11 +285,45 @@ function restoreEntry_(id, by) {
   log_(by, "Restored", describe_(entryFromRow_(f.row), allMembers_()), id);
 }
 
+// One change at a time (add / rename / remove), so a phone with an out-of-date list
+// can never undo someone else's change or bring back a flatmate who moved out.
+function memberOp_(op, id, name, by, isAdmin) {
+  if (!id) return "bad_request";
+  const sh = sheet_("Members", MEMBER_COLS);
+  const all = rows_(sh, MEMBER_COLS).filter(function (m) { return m.id !== "" && m.id != null; });
+  const row = all.filter(function (m) { return String(m.id) === id; })[0];
+  if (op === "add") {
+    if (!name) return "bad_request";
+    if (row) return null; // already added (e.g. a retried request)
+    if (all.some(function (m) { return !m.left && String(m.name).toLowerCase() === name.toLowerCase(); })) return null;
+    sh.getRange(sh.getLastRow() + 1, 1, 1, MEMBER_COLS.length).setValues([[id, name, "", ""]]);
+    log_(by, "Added flatmate", name, "");
+    return null;
+  }
+  if (!row || row.left) return null; // gone already: nothing to do
+  if (op === "rename") {
+    if (!name || name === String(row.name)) return null;
+    sh.getRange(row._row, MEMBER_COLS.indexOf("name") + 1).setValue(name);
+    log_(by, "Renamed flatmate", row.name + " → " + name, "");
+    return null;
+  }
+  if (op === "remove") {
+    if (!isAdmin) return "admin";
+    sh.getRange(row._row, MEMBER_COLS.indexOf("left") + 1).setValue(Date.now());
+    log_(by, "Removed flatmate", row.name + " · moved out, past entries kept", "");
+    return null;
+  }
+  return "bad_request";
+}
+
+// Older phones still send the whole list. Never let that bring back someone who moved out.
 function saveMembers_(list, by, isAdmin) {
   if (!Array.isArray(list)) return "bad_request";
-  const next = list.slice(0, 20).filter(function (m) { return m && m.id && m.name; })
+  let next = list.slice(0, 20).filter(function (m) { return m && m.id && m.name; })
     .map(function (m) { return { id: clean_(m.id, 40), name: clean_(m.name, 30) }; });
   const all = allMembers_();
+  const leftIds = all.filter(function (m) { return m.left; }).map(function (m) { return m.id; });
+  next = next.filter(function (m) { return leftIds.indexOf(m.id) < 0; });
   const prev = all.filter(function (m) { return !m.left; });
   const nextIds = next.map(function (m) { return m.id; });
   const removed = prev.filter(function (m) { return nextIds.indexOf(m.id) < 0; });
