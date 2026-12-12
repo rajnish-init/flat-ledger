@@ -137,9 +137,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 .hint { font-size: 0.82rem; color: var(--muted); margin: 0; }
 .err { font-size: 0.85rem; color: var(--bad); margin: 0; min-height: 0; }
 .ok { font-size: 0.85rem; color: var(--good); margin: 0; }
-.preview { border: 1px dashed var(--rule); border-radius: 10px; padding: 8px 12px; font-size: 0.88rem; display: flex; flex-direction: column; gap: 2px; max-height: 180px; overflow: auto; }
-.preview div { display: flex; justify-content: space-between; gap: 10px; }
-.preview .bad { color: var(--bad); }
 
 /* Settle */
 .settle-list { display: flex; flex-direction: column; gap: 8px; }
@@ -260,7 +257,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
       <div class="tabs" role="tablist" aria-label="Add to ledger">
         <button type="button" role="tab" id="tab-expense" data-tab="expense" aria-selected="true">Expense</button>
         <button type="button" role="tab" id="tab-advance" data-tab="advance" aria-selected="false">Advance</button>
-        <button type="button" role="tab" id="tab-paste" data-tab="paste" aria-selected="false">From notebook</button>
       </div>
 
       <form id="f-expense" autocomplete="off">
@@ -292,19 +288,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
         <button class="btn" type="submit" id="a-submit">Add advance</button>
       </form>
 
-      <form id="f-paste" autocomplete="off" hidden>
-        <label class="field"><span>Copy lines from your notebook, one item per line</span>
-          <textarea id="p-text" placeholder="Milk 60&#10;Bread 45&#10;2 kg rice 120&#10;Onions - 80"></textarea>
-        </label>
-        <div class="preview" id="p-preview" hidden></div>
-        <div class="row">
-          <label class="field"><span>Date</span><input type="date" id="p-date"></label>
-        </div>
-        <div class="field"><span class="lbl">Paid by</span><div class="chips" id="c-paste-paid"></div></div>
-        <div class="field"><span class="lbl">Split between <button type="button" class="linkbtn" data-g="paste-split" data-id="__all">Everyone</button></span><div class="chips" id="c-paste-split"></div></div>
-        <p class="err" id="p-err"></p>
-        <button class="btn" type="submit" id="p-submit">Add items</button>
-      </form>
       <p class="ok" id="add-ok" hidden></p>
     </section>
 
@@ -386,6 +369,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
   </div>
 </div>
 <script src="config.js?v=5"></script>
-<script src="app.js?v=14"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>

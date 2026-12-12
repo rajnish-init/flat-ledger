@@ -41,7 +41,6 @@
     ledgerLimit: 25,
     exp: { paidBy: null, split: null },
     adv: { who: null },
-    paste: { paidBy: null, split: null },
   };
   let pin = lsGet(PIN_KEY) || "";
   const ssGet = (k) => { try { return sessionStorage.getItem(k); } catch { return null; } };
@@ -217,7 +216,7 @@
     me = id; lsSet(ID_KEY, me);
     myPin = p || ""; if (myPin) lsSet(MYPIN_KEY, myPin); else lsDel(MYPIN_KEY);
     if (!lsGet(ME_KEY)) lsSet(ME_KEY, me);
-    S.exp.paidBy = null; S.paste.paidBy = null;
+    S.exp.paidBy = null;
     $("who-gate").hidden = true;
     render();
   }
@@ -333,19 +332,6 @@
     return out;
   }
 
-  function parseNotebook(text) {
-    return text.split(/\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
-      const nums = [...line.matchAll(/\d+(?:[.,]\d{1,2})?/g)];
-      if (!nums.length) return { line, bad: true };
-      const last = nums[nums.length - 1];
-      const amount = parseFloat(last[0].replace(",", "."));
-      const desc = (line.slice(0, last.index) + line.slice(last.index + last[0].length))
-        .replace(/₹|rs\.?|inr|\/-/gi, " ").replace(/[\s\-–:=]+$/g, "").replace(/^[\s\-–:=]+/g, "").replace(/\s{2,}/g, " ").trim();
-      if (!(amount > 0)) return { line, bad: true };
-      return { desc: desc || "Item", amount };
-    });
-  }
-
   // ---------- chips ----------
   function sanitize() {
     const ids = allIds();
@@ -354,15 +340,13 @@
       if (o.paidBy !== KITTY && !ids.includes(o.paidBy)) o.paidBy = ids.includes(usual) ? usual : (ids[0] || null);
       if (o.split) { o.split = o.split.filter((id) => ids.includes(id)); if (!o.split.length || o.split.length === ids.length) o.split = null; }
     };
-    fix(S.exp); fix(S.paste);
+    fix(S.exp);
     if (!ids.includes(S.adv.who)) S.adv.who = ids[0] || null;
   }
   const groups = {
     "exp-paid": { obj: () => S.exp, key: "paidBy", multi: false, kitty: true },
     "exp-split": { obj: () => S.exp, key: "split", multi: true },
     "adv-who": { obj: () => S.adv, key: "who", multi: false },
-    "paste-paid": { obj: () => S.paste, key: "paidBy", multi: false, kitty: true },
-    "paste-split": { obj: () => S.paste, key: "split", multi: true },
   };
   function chipHTML(g) {
     const G = groups[g]; const o = G.obj(); const v = o[G.key];
@@ -373,7 +357,7 @@
   }
   function toggleChip(g, id) {
     const G = groups[g]; if (!G) return; const o = G.obj();
-    if (!G.multi) { o[G.key] = id; if ((g === "exp-paid" || g === "paste-paid") && id !== KITTY) lsSet(ME_KEY, id); }
+    if (!G.multi) { o[G.key] = id; if (g === "exp-paid" && id !== KITTY) lsSet(ME_KEY, id); }
     else if (id === "__all") o[G.key] = null;
     else {
       const cur = new Set(o[G.key] || allIds());
@@ -516,11 +500,9 @@
     document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === S.tab)));
     $("f-expense").hidden = S.tab !== "expense";
     $("f-advance").hidden = S.tab !== "advance";
-    $("f-paste").hidden = S.tab !== "paste";
-    renderPastePreview();
 
     const lock = noPeople || loading;
-    ["e-submit", "a-submit", "p-submit"].forEach((id) => ($(id).disabled = lock || (id === "p-submit" && !pasteValid().length)));
+    ["e-submit", "a-submit"].forEach((id) => ($(id).disabled = lock));
 
     // settle
     const tx = noPeople ? [] : settle(compute(true));
@@ -634,18 +616,6 @@
     $("people-count").textContent = S.members.length ? `${S.members.length} ${S.members.length === 1 ? "person" : "people"}` : "";
   }
 
-  function pasteValid() { return parseNotebook($("p-text").value).filter((x) => !x.bad); }
-  function renderPastePreview() {
-    const rows = parseNotebook($("p-text").value);
-    const pv = $("p-preview");
-    if (!rows.length) { pv.hidden = true; $("p-submit").textContent = "Add items"; return; }
-    pv.hidden = false;
-    pv.innerHTML = rows.map((r) => r.bad ? `<div class="bad"><span>${esc(r.line)}</span><span>no amount</span></div>` : `<div><span>${esc(r.desc)}</span><span class="num">${money(r.amount)}</span></div>`).join("");
-    const ok = rows.filter((r) => !r.bad);
-    const tot = ok.reduce((s, r) => s + r.amount, 0);
-    $("p-submit").textContent = ok.length ? `Add ${ok.length} item${ok.length === 1 ? "" : "s"} · ${money(tot)}` : "Add items";
-  }
-
   function flash(t) { const el = $("add-ok"); el.textContent = t; el.hidden = false; clearTimeout(flash.t); flash.t = setTimeout(() => (el.hidden = true), 2500); }
 
   // ---------- events ----------
@@ -734,7 +704,6 @@
   });
 
   $("e-amount").addEventListener("input", render);
-  $("p-text").addEventListener("input", render);
   $("month").addEventListener("change", (e) => { S.month = e.target.value; S.ledgerLimit = 25; render(); });
   $("person").addEventListener("change", (e) => { S.person = e.target.value; S.ledgerLimit = 25; render(); });
   $("ledger-more").addEventListener("click", () => { S.ledgerLimit += 50; render(); });
@@ -762,21 +731,6 @@
     if (await addEntries([entry])) flash("Advance added to the kitty.");
   });
 
-  $("f-paste").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const rows = pasteValid();
-    if (!rows.length) { $("p-err").textContent = "Each line needs an amount, like \"Milk 60\"."; return; }
-    if (!S.paste.paidBy) { $("p-err").textContent = "Choose who paid."; return; }
-    $("p-err").textContent = "";
-    const date = $("p-date").value || today();
-    const split = S.paste.split || allIds();
-    const base = Date.now();
-    const keep = $("p-text").value;
-    $("p-text").value = "";
-    const ok = await addEntries(rows.map((r, i) => ({ type: "expense", amount: r2(r.amount), desc: r.desc, paidBy: S.paste.paidBy, split, date, createdAt: base + i })));
-    if (ok) flash(`${rows.length} item${rows.length === 1 ? "" : "s"} added.`); else { $("p-text").value = keep; render(); }
-  });
-
   $("f-person").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const name = $("new-person").value.trim();
@@ -796,7 +750,7 @@
   $("people").addEventListener("focusout", () => setTimeout(render, 0));
 
   // ---------- start ----------
-  ["e-date", "a-date", "p-date"].forEach((id) => ($(id).value = today()));
+  ["e-date", "a-date"].forEach((id) => ($(id).value = today()));
   if (S.mode === "demo") {
     try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.former = d.former || []; S.entries = d.entries || []; S.deleted = d.deleted || []; } } catch {}
     render();
