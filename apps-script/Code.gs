@@ -11,8 +11,7 @@ const ADMIN_PIN = "";
 
 const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry within 15 minutes
 
-// pinHash: each person's own PIN (hashed). setupHash: one-time code from the admin, needed to set that PIN.
-const MEMBER_COLS = ["id", "name", "left", "pinHash", "setupHash"]; // "left": when they moved out (kept so old entries keep their name)
+const MEMBER_COLS = ["id", "name", "left", "pinHash"]; // pinHash: each person's own PIN (hashed). Clear the cell to reset it. // "left": when they moved out (kept so old entries keep their name)
 const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy"];
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
 const TYPES = ["expense", "advance", "payment"];
@@ -37,18 +36,18 @@ function doPost(e) {
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(15000);
-    let err = null, code = "";
+    let err = null;
     if (req.action === "add") addEntries_(req.entries || [], by);
     else if (req.action === "delete") err = deleteEntry_(String(req.id || ""), by, isAdmin);
     else if (req.action === "restore") restoreEntry_(String(req.id || ""), by);
     else if (req.action === "confirm") err = confirmPayment_(String(req.id || ""), req.decision === "reject" ? "rejected" : "confirmed", by, isAdmin);
     else if (req.action === "saveMembers") err = saveMembers_(req.members || [], by, isAdmin);
     else if (req.action === "checkAdmin") err = isAdmin ? null : "admin";
-    else if (req.action === "claim") err = claimMe_(clean_(req.by, 40), String(req.myPin || ""), String(req.setupCode || ""), isAdmin);
-    else if (req.action === "issueCode") { if (isAdmin) code = issueCode_(clean_(req.member, 40), by); else err = "admin"; if (isAdmin && !code) err = "bad_request"; }
+    else if (req.action === "claim") err = claimMe_(clean_(req.by, 40), String(req.myPin || ""));
+    else if (req.action === "resetPin") err = isAdmin ? resetPin_(clean_(req.member, 40), clean_(req.by, 40)) : "admin";
     else if (req.action !== "get") err = "bad_action";
     if (err) return json_({ ok: false, error: err });
-    return json_({ ok: true, admin: isAdmin, code: code, ...readAll_() });
+    return json_({ ok: true, admin: isAdmin, ...readAll_() });
   } catch (ex) {
     return json_({ ok: false, error: "server", message: String(ex) });
   } finally {
@@ -111,34 +110,29 @@ function checkMe_(id, p) {
   if (!f.row.pinHash) return "unset";
   return String(f.row.pinHash) === hashPin_(id, String(p || "")) ? "ok" : "bad";
 }
-// Has a PIN: checks it. No PIN yet: sets it, but only with the one-time setup code from the admin
-// (or on a phone where the admin PIN is unlocked), so nobody can claim someone else's name first.
-function claimMe_(id, p, setupCode, isAdmin) {
+// First time: sets the person's PIN. After that: checks it.
+function claimMe_(id, p) {
   const f = memberRow_(id);
   if (!f) return "bad_request";
   if (f.row.pinHash) return String(f.row.pinHash) === hashPin_(id, p) ? null : "me_pin";
-  if (!isAdmin && (!f.row.setupHash || String(f.row.setupHash) !== hashPin_(id, "setup:" + setupCode.trim()))) return "setup_code";
   if (!/^\d{4,8}$/.test(p)) return "pin_format";
-  f.sh.getRange(f.row._row, MEMBER_COLS.indexOf("pinHash") + 1, 1, 2).setValues([[hashPin_(id, p), ""]]);
+  f.sh.getRange(f.row._row, MEMBER_COLS.indexOf("pinHash") + 1).setValue(hashPin_(id, p));
   log_(id, "Set personal PIN", nameOf_(allMembers_(), id), "");
   return null;
 }
-// Admin only: makes a fresh one-time setup code for someone (also clears a forgotten PIN).
-// The code is returned once to the admin's phone; only its hash is stored.
-function issueCode_(id, by) {
+function resetPin_(id, by) {
   const f = memberRow_(id);
-  if (!f) return "";
-  const code = String(100000 + Math.floor(Math.random() * 900000));
-  f.sh.getRange(f.row._row, MEMBER_COLS.indexOf("pinHash") + 1, 1, 2).setValues([["", hashPin_(id, "setup:" + code)]]);
-  log_(by, "New setup code", "for " + nameOf_(allMembers_(), id) + (f.row.pinHash ? " · old PIN cleared" : ""), "");
-  return code;
+  if (!f) return "bad_request";
+  f.sh.getRange(f.row._row, MEMBER_COLS.indexOf("pinHash") + 1).setValue("");
+  log_(by, "Reset personal PIN", nameOf_(allMembers_(), id), "");
+  return null;
 }
 
 // Everyone who has ever lived in the flat, including those who moved out.
 function allMembers_() {
   return rows_(sheet_("Members", MEMBER_COLS), MEMBER_COLS)
     .filter(function (m) { return m.id !== "" && m.id != null; })
-    .map(function (m) { return { id: String(m.id), name: String(m.name), left: Number(m.left) || 0, pinHash: String(m.pinHash || ""), setupHash: String(m.setupHash || "") }; });
+    .map(function (m) { return { id: String(m.id), name: String(m.name), left: Number(m.left) || 0, pinHash: String(m.pinHash || "") }; });
 }
 // People living in the flat now.
 function members_() {
@@ -299,9 +293,9 @@ function saveMembers_(list, by, isAdmin) {
   const now = Date.now();
   const removedIds = removed.map(function (m) { return m.id; });
   const keep = all.filter(function (m) { return nextIds.indexOf(m.id) < 0; })
-    .map(function (m) { return [m.id, m.name, m.left || (removedIds.indexOf(m.id) >= 0 ? now : ""), m.pinHash, m.setupHash]; });
-  const prevOf = function (id) { return all.filter(function (m) { return m.id === id; })[0] || { pinHash: "", setupHash: "" }; };
-  const rows = next.map(function (m) { return [m.id, m.name, "", prevOf(m.id).pinHash, prevOf(m.id).setupHash]; }).concat(keep);
+    .map(function (m) { return [m.id, m.name, m.left || (removedIds.indexOf(m.id) >= 0 ? now : ""), m.pinHash]; });
+  const hashOf = function (id) { const o = all.filter(function (m) { return m.id === id; })[0]; return o ? o.pinHash : ""; };
+  const rows = next.map(function (m) { return [m.id, m.name, "", hashOf(m.id)]; }).concat(keep);
   if (rows.length) sh.getRange(2, 1, rows.length, MEMBER_COLS.length).setValues(rows);
 
   next.forEach(function (m) {
