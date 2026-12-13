@@ -431,6 +431,30 @@
     card.innerHTML = h;
   }
 
+  // "What was it?" suggestions: past expense items, most-bought first
+  let itemsSig = "";
+  function renderItems() {
+    const seen = new Map(); // lower-case name -> {name, n, last}
+    for (const e of S.entries) {
+      if (e.type !== "expense") continue;
+      const name = String(e.desc || "").trim().replace(/\s+/g, " ");
+      if (!name) continue;
+      const k = name.toLowerCase();
+      const t = Number(e.createdAt) || 0;
+      const it = seen.get(k) || { name, n: 0, last: 0 };
+      it.n++;
+      if (t >= it.last) { it.last = t; it.name = name; } // show the latest spelling
+      seen.set(k, it);
+    }
+    const items = [...seen.values()]
+      .sort((a, b) => b.n - a.n || b.last - a.last || a.name.localeCompare(b.name))
+      .slice(0, 60).map((it) => it.name);
+    const sig = items.join("\n");
+    if (sig === itemsSig) return; // don't rebuild while someone may be picking
+    itemsSig = sig;
+    $("e-items").innerHTML = items.map((x) => `<option value="${esc(x)}"></option>`).join("");
+  }
+
   function render() {
     sanitize();
     const c = compute();
@@ -466,6 +490,7 @@
       else if (pinsOn && !myPin) { S.whoDismissed = true; showWho(me); }
     }
     renderActivity();
+    renderItems();
 
     $("totals").textContent = S.entries.length ? `Total spent ${money(c.spent)}` : "";
 

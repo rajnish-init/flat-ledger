@@ -266,7 +266,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
           </label>
           <label class="field"><span>Date</span><input type="date" id="e-date"></label>
         </div>
-        <label class="field"><span>What was it?</span><input type="text" id="e-desc" placeholder="Vegetables, milk, gas cylinder…" maxlength="80"></label>
+        <label class="field"><span>What was it?</span><input type="text" id="e-desc" list="e-items" autocomplete="off" placeholder="Vegetables, milk, gas cylinder…" maxlength="80"><datalist id="e-items"></datalist></label>
         <div class="field"><span class="lbl">Paid by</span><div class="chips" id="c-exp-paid"></div></div>
         <div class="field"><span class="lbl">Split between <button type="button" class="linkbtn" data-g="exp-split" data-id="__all">Everyone</button></span><div class="chips" id="c-exp-split"></div></div>
         <p class="hint" id="e-hint"></p>
@@ -369,6 +369,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
   </div>
 </div>
 <script src="config.js?v=5"></script>
-<script src="app.js?v=15"></script>
+<script src="app.js?v=16"></script>
 </body>
 </html>
