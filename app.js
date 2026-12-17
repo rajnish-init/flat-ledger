@@ -47,7 +47,11 @@
   const ssSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch {} };
   const ssDel = (k) => { try { sessionStorage.removeItem(k); } catch {} };
   const lsDel = (k) => { try { localStorage.removeItem(k); } catch {} };
-  let adminPin = lsGet(ADMIN_KEY) || ssGet(ADMIN_KEY) || "";
+  // The admin PIN is never saved on a phone: it unlocks one admin action, then it's forgotten.
+  // (Older versions could remember it, so wipe any copy left behind.)
+  lsDel(ADMIN_KEY); ssDel(ADMIN_KEY);
+  let adminPin = "";
+  let adminTimer = 0;
   let me = lsGet(ID_KEY) || "";
   const MYPIN_KEY = "flat-ledger-mypin";
   let myPin = lsGet(MYPIN_KEY) || "";
@@ -92,13 +96,13 @@
       return;
     }
     if (err && err.code === "not_owner") {
-      showAdmin("Only the person who added this entry can delete it. Anyone else needs the admin PIN.", retry);
+      showAdmin("Only the person who added this entry can delete it. Anyone else needs the admin PIN.", retry && (async () => { await retry(); if (!afterAdmin) adminDone(); }));
       return;
     }
     if (err && err.code === "admin") {
       const wasWrong = !!adminPin;
       forgetAdmin();
-      showAdmin(wasWrong ? "That admin PIN didn't work. Try again." : "This change needs the admin PIN.", retry);
+      showAdmin(wasWrong ? "That admin PIN didn't work. Try again." : "This change needs the admin PIN.", retry && (async () => { await retry(); if (!afterAdmin) adminDone(); }));
       return;
     }
     S.mode = "offline";
@@ -163,7 +167,12 @@
   const isMine = (e) => !!me && ownerOf(e) === me;
   const canFreeDelete = (e) => !isOld(e) && isMine(e);
   const needsAdmin = () => S.mode !== "demo" && !adminPin;
-  function forgetAdmin() { adminPin = ""; lsDel(ADMIN_KEY); ssDel(ADMIN_KEY); }
+  function forgetAdmin() { clearTimeout(adminTimer); adminTimer = 0; adminPin = ""; lsDel(ADMIN_KEY); ssDel(ADMIN_KEY); }
+  // Called when the admin action is finished (done, cancelled or timed out).
+  function adminDone() { if (adminPin) { forgetAdmin(); render(); } }
+  // If the unlocked action isn't finished within a minute, or the phone is locked / the app is left, lock again.
+  function armAdmin() { clearTimeout(adminTimer); adminTimer = setTimeout(adminDone, 60000); }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) adminDone(); });
   function showAdmin(msg, then) {
     afterAdmin = then || null;
     $("admin-msg").textContent = msg;
@@ -172,7 +181,7 @@
     $("admin-gate").hidden = false;
     setTimeout(() => $("admin-pin").focus(), 50);
   }
-  $("admin-cancel").addEventListener("click", () => { $("admin-gate").hidden = true; afterAdmin = null; render(); });
+  $("admin-cancel").addEventListener("click", () => { $("admin-gate").hidden = true; afterAdmin = null; forgetAdmin(); render(); });
   $("admin-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const tryPin = $("admin-pin").value.trim();
@@ -181,7 +190,7 @@
     const prev = adminPin; adminPin = tryPin;
     try {
       await call({ action: "checkAdmin" });
-      if ($("admin-remember").checked) lsSet(ADMIN_KEY, tryPin); else ssSet(ADMIN_KEY, tryPin);
+      armAdmin();
       $("admin-gate").hidden = true;
       const next = afterAdmin; afterAdmin = null;
       render();
@@ -252,6 +261,7 @@
     const doReset = async () => {
       try { apply(await call({ action: "resetPin", member: m.id })); flash(`${m.name}'s PIN was cleared. Pick a new one.`); }
       catch (e) { failed(e, "write"); return; }
+      finally { if (!afterAdmin) adminDone(); }
       showWho(m.id);
     };
     if (adminPin) doReset(); else showAdmin(`Resetting ${m.name}'s PIN needs the admin PIN.`, doReset);
@@ -660,6 +670,7 @@
       a.disabled = true;
       const yes = a.dataset.act === "confirm";
       if (await confirmPayment(a.dataset.id, yes ? "confirm" : "reject")) flash(yes ? "Payment confirmed." : "Marked as not received.");
+      if (!afterAdmin) adminDone();
       return;
     }
     if (a.dataset.act === "restore") {
@@ -679,7 +690,7 @@
         showAdmin(why, () => { S.pendingDel = id; render(); });
         return;
       }
-      if (S.pendingDel === id) { S.pendingDel = null; await deleteEntry(id); }
+      if (S.pendingDel === id) { S.pendingDel = null; await deleteEntry(id); if (!afterAdmin) adminDone(); }
       else { S.pendingDel = id; render(); setTimeout(() => { if (S.pendingDel === id) { S.pendingDel = null; render(); } }, 4000); }
     } else if (a.dataset.act === "rm") {
       const id = a.dataset.id;
@@ -709,15 +720,17 @@
         const force = async () => {
           const n = r2(compute().b[id]?.net || 0); // fresh, in case something changed meanwhile
           const rest = allIds().filter((x) => x !== id);
-          if (Math.abs(n) > 0.009 && !(await addEntries([{ type: "writeoff", member: id, amount: n, split: rest, desc: "Moved out", date: today() }]))) return;
-          if (await removeMember(id)) { $("people-err").textContent = ""; flash(`${nameOf(id)} removed. Their balance was shared by the other ${rest.length}.`); }
+          try {
+            if (Math.abs(n) > 0.009 && !(await addEntries([{ type: "writeoff", member: id, amount: n, split: rest, desc: "Moved out", date: today() }]))) return;
+            if (await removeMember(id)) { $("people-err").textContent = ""; flash(`${nameOf(id)} removed. Their balance was shared by the other ${rest.length}.`); }
+          } finally { if (!afterAdmin) adminDone(); }
         };
         if (needsAdmin()) showAdmin(`${msg} This needs the admin PIN.`, force); else force();
         return;
       }
       $("people-err").textContent = "";
       if (needsAdmin()) { showAdmin(`Removing ${nameOf(id)} needs the admin PIN.`, () => { S.pendingDel = "m:" + id; render(); }); return; }
-      if (S.pendingDel === key) { S.pendingDel = null; removeMember(id); }
+      if (S.pendingDel === key) { S.pendingDel = null; await removeMember(id); if (!afterAdmin) adminDone(); }
       else { S.pendingDel = key; render(); setTimeout(() => { if (S.pendingDel === key) { S.pendingDel = null; render(); } }, 4000); }
     } else if (a.dataset.act === "settle") {
       const t = S._tx[+a.dataset.i]; if (!t) return;
