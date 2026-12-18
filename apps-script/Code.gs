@@ -11,42 +11,71 @@ const ADMIN_PIN = "";
 
 const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry within 15 minutes
 
-const MEMBER_COLS = ["id", "name", "left", "pinHash"]; // pinHash: each person's own PIN (hashed). Clear the cell to reset it. // "left": when they moved out (kept so old entries keep their name)
+// pinHash: each person's own PIN (hashed). Clear the cell to reset it.
+// left: when they moved out (kept so old entries keep their name). joined: when they were added.
+const MEMBER_COLS = ["id", "name", "left", "pinHash", "joined"];
 const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy"];
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
 // "writeoff": the admin removed someone who wasn't settled. amount = their balance (+ owed to them, − they owed),
 // member = who left, split = the people who now share it.
 const TYPES = ["expense", "advance", "payment", "writeoff"];
+const MAX_AMOUNT = 10000000; // ₹1 crore: anything bigger is a typo
+
+// Wrong-PIN limits, so a PIN can't be found by trying every number.
+const LIMITS = { flat: [50, 600], admin: [10, 900], me: [10, 900] }; // [wrong tries allowed, seconds locked]
 
 function doGet() {
   return json_({ ok: true, app: "flat-ledger" });
 }
 
+// Things read once per request (each Sheet call is slow).
+let memo_ = {};
+
 function doPost(e) {
+  memo_ = {};
   let req;
   try { req = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: "bad_request" }); }
-  if (FLAT_PIN && String(req.pin || "") !== String(FLAT_PIN)) return json_({ ok: false, error: "pin" });
+  if (FLAT_PIN) {
+    if (locked_("flat")) return json_({ ok: false, error: "locked" });
+    if (String(req.pin || "") !== String(FLAT_PIN)) { failed_("flat"); return json_({ ok: false, error: "pin" }); }
+  }
 
-  const isAdmin = !!ADMIN_PIN && String(req.adminPin || "") === String(ADMIN_PIN);
+  const writes = ["add", "delete", "restore", "confirm", "saveMembers", "member"];
+  const isWrite = writes.indexOf(req.action) >= 0;
+  let isAdmin = false;
+  if (ADMIN_PIN && req.adminPin && (isWrite || req.action === "checkAdmin" || req.action === "resetPin")) {
+    if (locked_("admin")) return json_({ ok: false, error: "locked" });
+    isAdmin = String(req.adminPin) === String(ADMIN_PIN);
+    if (!isAdmin) failed_("admin");
+  }
   let by = clean_(req.by, 40);
+  if (isWrite && !isAdmin && by && locked_("me:" + by)) return json_({ ok: false, error: "locked" });
   // Who is this, really? A name only counts if that person's own PIN matches.
   const meCheck = by ? checkMe_(by, req.myPin) : "none";
-  const writes = ["add", "delete", "restore", "confirm", "saveMembers", "member"];
-  if (by && meCheck !== "ok" && writes.indexOf(req.action) >= 0 && !isAdmin) return json_({ ok: false, error: "me_pin" });
+  if (isWrite && !isAdmin && meCheck !== "ok") {
+    if (meCheck === "bad" && req.myPin) failed_("me:" + by);
+    // Once anyone has a personal PIN, every change must come from someone who typed theirs.
+    if (by || pinsInUse_()) return json_({ ok: false, error: "me_pin" });
+  }
   if (meCheck !== "ok" && !isAdmin) by = ""; // unverified names aren't recorded
 
-  const lock = LockService.getScriptLock();
+  // Reading needs no lock, so phones syncing in the background never make a change wait.
+  const lock = req.action === "get" ? null : LockService.getScriptLock();
+  let wrongPin = ""; // counted after the lock is let go
   try {
-    lock.waitLock(15000);
+    if (lock) lock.waitLock(15000);
     let err = null;
     if (req.action === "add") err = addEntries_(req.entries || [], by, isAdmin);
     else if (req.action === "delete") err = deleteEntry_(String(req.id || ""), by, isAdmin);
-    else if (req.action === "restore") restoreEntry_(String(req.id || ""), by);
+    else if (req.action === "restore") err = restoreEntry_(String(req.id || ""), by, isAdmin);
     else if (req.action === "confirm") err = confirmPayment_(String(req.id || ""), req.decision === "reject" ? "rejected" : "confirmed", by, isAdmin);
     else if (req.action === "saveMembers") err = saveMembers_(req.members || [], by, isAdmin);
     else if (req.action === "member") err = memberOp_(String(req.op || ""), clean_(req.id, 40), clean_(req.name, 30).trim(), by, isAdmin);
     else if (req.action === "checkAdmin") err = isAdmin ? null : "admin";
-    else if (req.action === "claim") err = claimMe_(clean_(req.by, 40), String(req.myPin || ""));
+    else if (req.action === "claim") {
+      err = locked_("me:" + clean_(req.by, 40)) ? "locked" : claimMe_(clean_(req.by, 40), String(req.myPin || ""));
+      if (err === "me_pin") wrongPin = "me:" + clean_(req.by, 40);
+    }
     else if (req.action === "resetPin") err = isAdmin ? resetPin_(clean_(req.member, 40), clean_(req.by, 40)) : "admin";
     else if (req.action !== "get") err = "bad_action";
     if (err) return json_({ ok: false, error: err });
@@ -54,7 +83,8 @@ function doPost(e) {
   } catch (ex) {
     return json_({ ok: false, error: "server", message: String(ex) });
   } finally {
-    try { lock.releaseLock(); } catch (e2) {}
+    try { if (lock) lock.releaseLock(); } catch (e2) {}
+    if (wrongPin) failed_(wrongPin);
   }
 }
 
@@ -67,6 +97,7 @@ function json_(obj) {
 }
 
 function sheet_(name, headers) {
+  if (memo_["sheet:" + name]) return memo_["sheet:" + name];
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName(name);
   if (!sh) {
@@ -79,13 +110,14 @@ function sheet_(name, headers) {
   if (headers.some(function (h, i) { return have[i] !== h; })) {
     sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
   }
+  memo_["sheet:" + name] = sh;
   return sh;
 }
 
 function rows_(sh, cols) {
   const last = sh.getLastRow();
   if (last < 2) return [];
-  const tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
+  const tz = memo_.tz || (memo_.tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone());
   return sh.getRange(2, 1, last - 1, cols.length).getValues().map(function (r, i) {
     const o = { _row: i + 2 };
     cols.forEach(function (c, j) {
@@ -97,14 +129,28 @@ function rows_(sh, cols) {
   });
 }
 
+// ---------- wrong-PIN limits ----------
+function locked_(key) {
+  const n = Number(CacheService.getScriptCache().get("fail:" + key)) || 0;
+  return n >= LIMITS[key.split(":")[0]][0];
+}
+// Counted one at a time, so many guesses sent at once can't slip past the limit.
+function failed_(key) {
+  const lock = LockService.getScriptLock();
+  try { lock.waitLock(10000); } catch (e) {}
+  try {
+    const c = CacheService.getScriptCache(), k = "fail:" + key;
+    c.put(k, String((Number(c.get(k)) || 0) + 1), LIMITS[key.split(":")[0]][1]);
+  } finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
 // ---------- personal PINs ----------
 function hashPin_(id, p) {
   return Utilities.base64Encode(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, "flat-ledger:" + id + ":" + p));
 }
 function memberRow_(id) {
-  const sh = sheet_("Members", MEMBER_COLS);
-  const r = rows_(sh, MEMBER_COLS).filter(function (m) { return String(m.id) === id && !m.left; })[0];
-  return r ? { sh: sh, row: r } : null;
+  const r = allMembers_().filter(function (m) { return m.id === id && !m.left; })[0];
+  return r ? { sh: sheet_("Members", MEMBER_COLS), row: r } : null;
 }
 // "ok" when the PIN matches; "unset" when this person hasn't made one yet; "bad" otherwise.
 function checkMe_(id, p) {
@@ -117,9 +163,10 @@ function checkMe_(id, p) {
 function claimMe_(id, p) {
   const f = memberRow_(id);
   if (!f) return "bad_request";
-  if (f.row.pinHash) return String(f.row.pinHash) === hashPin_(id, p) ? null : "me_pin";
+  if (f.row.pinHash) return String(f.row.pinHash) === hashPin_(id, p) ? null : "me_pin"; // counted by doPost
   if (!/^\d{4,8}$/.test(p)) return "pin_format";
   f.sh.getRange(f.row._row, MEMBER_COLS.indexOf("pinHash") + 1).setValue(hashPin_(id, p));
+  memo_.members = null;
   log_(id, "Set personal PIN", nameOf_(allMembers_(), id), "");
   return null;
 }
@@ -127,19 +174,23 @@ function resetPin_(id, by) {
   const f = memberRow_(id);
   if (!f) return "bad_request";
   f.sh.getRange(f.row._row, MEMBER_COLS.indexOf("pinHash") + 1).setValue("");
+  memo_.members = null;
   log_(by, "Reset personal PIN", nameOf_(allMembers_(), id), "");
   return null;
 }
 
+function pinsInUse_() { return allMembers_().some(function (m) { return !m.left && m.pinHash; }); }
+
 // Everyone who has ever lived in the flat, including those who moved out.
 function allMembers_() {
-  return rows_(sheet_("Members", MEMBER_COLS), MEMBER_COLS)
+  if (memo_.members) return memo_.members;
+  return memo_.members = rows_(sheet_("Members", MEMBER_COLS), MEMBER_COLS)
     .filter(function (m) { return m.id !== "" && m.id != null; })
-    .map(function (m) { return { id: String(m.id), name: String(m.name), left: Number(m.left) || 0, pinHash: String(m.pinHash || "") }; });
+    .map(function (m) { return { id: String(m.id), name: String(m.name), left: Number(m.left) || 0, pinHash: String(m.pinHash || ""), joined: Number(m.joined) || 0, _row: m._row }; });
 }
 // People living in the flat now.
 function members_() {
-  return allMembers_().filter(function (m) { return !m.left; }).map(function (m) { return { id: m.id, name: m.name, hasPin: !!m.pinHash }; });
+  return allMembers_().filter(function (m) { return !m.left; }).map(function (m) { return { id: m.id, name: m.name, hasPin: !!m.pinHash, joined: m.joined }; });
 }
 
 function nameOf_(members, id) {
@@ -166,7 +217,8 @@ function describe_(e, members) {
 // "split among all 6 (₹6 each)" or "split 4 ways (₹9 each) · excluding Amit, Priya"
 function splitText_(e, members) {
   const ids = members.map(function (m) { return m.id; });
-  const current = members.filter(function (m) { return !m.left; });
+  const at = Number(e.createdAt) || 0;
+  const current = members.filter(function (m) { return !m.left && (!at || (m.joined || 0) <= at); });
   let split = (e.split || []).filter(function (id) { return ids.indexOf(id) >= 0; });
   if (!split.length) split = current.map(function (m) { return m.id; });
   const n = split.length;
@@ -214,7 +266,7 @@ function readAll_() {
     });
   }
   const all = allMembers_();
-  const former = all.filter(function (m) { return m.left; }).map(function (m) { return { id: m.id, name: m.name, left: m.left }; });
+  const former = all.filter(function (m) { return m.left; }).map(function (m) { return { id: m.id, name: m.name, left: m.left, joined: m.joined }; });
   return { members: members_(), former: former, entries: entries, deleted: deleted.slice(0, 50), log: log, now: Date.now(), freeDeleteMs: FREE_DELETE_MS };
 }
 
@@ -227,18 +279,51 @@ function findEntry_(id) {
   return null;
 }
 
+// Checks one new entry against who lives here now. Returns the cleaned entry, or null if it can't be saved.
+function validEntry_(e, active, known) {
+  if (!e || TYPES.indexOf(e.type) < 0) return null;
+  const amt = Number(e.amount);
+  if (!isFinite(amt) || Math.abs(amt) > MAX_AMOUNT) return null;
+  if (e.type === "writeoff" ? amt === 0 : !(amt > 0)) return null;
+  const isActive = function (id) { return active.indexOf(id) >= 0; };
+  const out = {};
+  for (const k in e) out[k] = e[k];
+  // Only people living here now can share a new cost (a phone with an old list may still show someone who left).
+  out.split = (Array.isArray(e.split) ? e.split : []).map(function (x) { return clean_(x, 40); })
+    .filter(function (id) { return isActive(id) && id !== (e.type === "writeoff" ? e.member : null); });
+  if (e.type === "expense") {
+    if (e.paidBy !== "kitty" && !isActive(e.paidBy)) return null;
+    if (!out.split.length) return null;
+  } else if (e.type === "advance") {
+    if (!isActive(e.member)) return null;
+  } else if (e.type === "payment") {
+    // Someone who moved out may still settle what they owe, so they're allowed here.
+    const ok = function (id) { return id === "kitty" || known.indexOf(id) >= 0; };
+    if (!ok(e.from) || !ok(e.to) || e.from === e.to) return null;
+  } else if (e.type === "writeoff") {
+    if (!isActive(e.member) || !out.split.length) return null;
+  }
+  return out;
+}
+
 function addEntries_(list, by, isAdmin) {
-  if (!isAdmin && (list || []).some(function (e) { return e && e.type === "writeoff"; })) return "admin";
-  if (!Array.isArray(list)) return;
+  if (!Array.isArray(list)) return "bad_request";
+  if (!isAdmin && list.some(function (e) { return e && e.type === "writeoff"; })) return "admin";
   const now = Date.now();
-  const clean = list.slice(0, 100).filter(function (e) {
-    return e && TYPES.indexOf(e.type) >= 0 && (e.type === "writeoff" ? Number(e.amount) !== 0 && isFinite(Number(e.amount)) : Number(e.amount) > 0);
-  });
-  if (!clean.length) return null;
+  const all = allMembers_();
+  const active = all.filter(function (m) { return !m.left; }).map(function (m) { return m.id; });
+  const known = all.map(function (m) { return m.id; });
+  // The same entry sent twice (a retry after a lost reply) is saved once.
+  const have = {};
+  rows_(sheet_("Entries", ENTRY_COLS), ENTRY_COLS).forEach(function (r) { have[String(r.id)] = true; });
+  const fresh = list.slice(0, 100).filter(function (e) { return !(e && e.id && have[clean_(e.id, 40)]); });
+  if (!fresh.length) return null;
+  const clean = fresh.map(function (e) { return validEntry_(e, active, known); });
+  if (clean.some(function (e) { return !e; })) return "stale"; // someone in it moved out, or the amount is wrong
   const rows = clean.map(function (e, i) {
     return [
       clean_(e.id, 40) || Utilities.getUuid(), e.type, clean_(e.date, 10), Math.round(Number(e.amount) * 100) / 100,
-      clean_(e.desc), clean_(e.paidBy, 40), (Array.isArray(e.split) ? e.split : []).map(function (x) { return clean_(x, 40); }).join(","),
+      clean_(e.desc), clean_(e.paidBy, 40), e.split.join(","),
       clean_(e.member, 40), clean_(e.from, 40), clean_(e.to, 40), now + i, "", "",
       (e.type === "payment" && e.from && e.to && e.from !== "kitty" && e.to !== "kitty") ? "pending" : "",
       by,
@@ -248,12 +333,13 @@ function addEntries_(list, by, isAdmin) {
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, ENTRY_COLS.length).setValues(rows);
   const members = allMembers_();
   rows.forEach(function (r) {
-    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], status: r[13] });
+    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], createdAt: r[10], status: r[13] });
     let action = e.type === "expense" ? "Expense added" : e.type === "advance" ? "Advance added" : e.type === "writeoff" ? "Balance shared out" : "Marked paid";
     let details = describe_(e, members);
     if (e.status === "pending") details += " · waiting for " + nameOf_(members, e.to) + " to confirm";
     log_(by, action, details, r[0]);
   });
+  return null;
 }
 
 // Who may delete an entry in its first 15 minutes: whoever added it.
@@ -276,13 +362,15 @@ function deleteEntry_(id, by, isAdmin) {
   return null;
 }
 
-function restoreEntry_(id, by) {
+function restoreEntry_(id, by, isAdmin) {
   const f = findEntry_(id);
-  if (!f || !f.row.deletedAt) return;
+  if (!f || !f.row.deletedAt) return null;
+  if (f.row.type === "writeoff" && !isAdmin) return "admin"; // sharing out a balance is the admin's call
   const col = ENTRY_COLS.indexOf("deletedAt") + 1;
   f.sh.getRange(f.row._row, col, 1, 2).setValues([["", ""]]);
   if (f.row.status === "rejected") f.sh.getRange(f.row._row, ENTRY_COLS.indexOf("status") + 1).setValue("pending");
   log_(by, "Restored", describe_(entryFromRow_(f.row), allMembers_()), id);
+  return null;
 }
 
 // One change at a time (add / rename / remove), so a phone with an out-of-date list
@@ -296,20 +384,24 @@ function memberOp_(op, id, name, by, isAdmin) {
     if (!name) return "bad_request";
     if (row) return null; // already added (e.g. a retried request)
     if (all.some(function (m) { return !m.left && String(m.name).toLowerCase() === name.toLowerCase(); })) return null;
-    sh.getRange(sh.getLastRow() + 1, 1, 1, MEMBER_COLS.length).setValues([[id, name, "", ""]]);
+    sh.getRange(sh.getLastRow() + 1, 1, 1, MEMBER_COLS.length).setValues([[id, name, "", "", Date.now()]]);
+    memo_.members = null;
     log_(by, "Added flatmate", name, "");
     return null;
   }
   if (!row || row.left) return null; // gone already: nothing to do
   if (op === "rename") {
     if (!name || name === String(row.name)) return null;
+    if (all.some(function (m) { return !m.left && String(m.id) !== id && String(m.name).toLowerCase() === name.toLowerCase(); })) return "taken";
     sh.getRange(row._row, MEMBER_COLS.indexOf("name") + 1).setValue(name);
+    memo_.members = null;
     log_(by, "Renamed flatmate", row.name + " → " + name, "");
     return null;
   }
   if (op === "remove") {
     if (!isAdmin) return "admin";
     sh.getRange(row._row, MEMBER_COLS.indexOf("left") + 1).setValue(Date.now());
+    memo_.members = null;
     log_(by, "Removed flatmate", row.name + " · moved out, past entries kept", "");
     return null;
   }
@@ -336,10 +428,11 @@ function saveMembers_(list, by, isAdmin) {
   const now = Date.now();
   const removedIds = removed.map(function (m) { return m.id; });
   const keep = all.filter(function (m) { return nextIds.indexOf(m.id) < 0; })
-    .map(function (m) { return [m.id, m.name, m.left || (removedIds.indexOf(m.id) >= 0 ? now : ""), m.pinHash]; });
-  const hashOf = function (id) { const o = all.filter(function (m) { return m.id === id; })[0]; return o ? o.pinHash : ""; };
-  const rows = next.map(function (m) { return [m.id, m.name, "", hashOf(m.id)]; }).concat(keep);
+    .map(function (m) { return [m.id, m.name, m.left || (removedIds.indexOf(m.id) >= 0 ? now : ""), m.pinHash, m.joined || ""]; });
+  const old = function (id) { return all.filter(function (m) { return m.id === id; })[0]; };
+  const rows = next.map(function (m) { const o = old(m.id); return [m.id, m.name, "", o ? o.pinHash : "", o ? (o.joined || "") : now]; }).concat(keep);
   if (rows.length) sh.getRange(2, 1, rows.length, MEMBER_COLS.length).setValues(rows);
+  memo_.members = null;
 
   next.forEach(function (m) {
     const old = prev.filter(function (p) { return p.id === m.id; })[0];

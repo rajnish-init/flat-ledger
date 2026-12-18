@@ -13,6 +13,15 @@
   const nf = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2, minimumFractionDigits: 0 });
   const r2 = (n) => Math.round(n * 100) / 100;
   const money = (n) => "₹" + nf.format(r2(Math.abs(n)));
+  // "1,200" and "1,25,000" are thousands (Indian or western grouping); "12,5" is a decimal comma.
+  const MAX_AMOUNT = 10000000;
+  function parseAmount(v) {
+    let t = String(v || "").replace(/[₹\s]/g, "");
+    if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(t) || /^\d{1,2}(,\d{2})*,\d{3}(\.\d+)?$/.test(t)) t = t.replace(/,/g, "");
+    else t = t.replace(",", ".");
+    const n = Number(t);
+    return t && isFinite(n) ? n : NaN;
+  }
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
   const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
   const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
@@ -21,6 +30,7 @@
   const S = {
     mode: API ? "loading" : "demo", // loading | synced | offline | demo
     busy: 0,
+    wseq: 0,             // bumps on every change, so an older sync reply can't undo it on screen
     lastSync: 0,
     members: [],
     entries: [],
@@ -43,6 +53,7 @@
     adv: { who: null },
   };
   let pin = lsGet(PIN_KEY) || "";
+  let dateDay = today(); // the day the date fields were last set to
   const ssGet = (k) => { try { return sessionStorage.getItem(k); } catch { return null; } };
   const ssSet = (k, v) => { try { sessionStorage.setItem(k, v); } catch {} };
   const ssDel = (k) => { try { sessionStorage.removeItem(k); } catch {} };
@@ -58,13 +69,24 @@
   let afterAdmin = null; // action waiting for the admin PIN
 
   // ---------- backend ----------
+  // Give up after a while, so one lost request can't leave the app stuck on "Syncing…".
+  const TIMEOUT_MS = window.FLAT_LEDGER_TIMEOUT || 30000;
   async function call(payload) {
-    const res = await fetch(API, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids a CORS preflight
-      body: JSON.stringify({ by: me, myPin, ...payload, pin, adminPin }),
-      redirect: "follow",
-    });
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+    let res;
+    try {
+      res = await fetch(API, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids a CORS preflight
+        body: JSON.stringify({ by: me, myPin, ...payload, pin, adminPin }),
+        redirect: "follow",
+        signal: ctl.signal,
+      });
+    } catch (e) {
+      if (e && e.name === "AbortError") { const t = new Error("timeout"); t.timeout = true; throw t; }
+      throw e;
+    } finally { clearTimeout(timer); }
     if (!res.ok) throw new Error("http " + res.status);
     const data = await res.json();
     if (!data.ok) { const e = new Error(data.error || "server"); e.code = data.error; throw e; }
@@ -81,18 +103,21 @@
     if (data.freeDeleteMs) S.freeMs = data.freeDeleteMs;
     S.lastSync = Date.now();
     S.mode = "synced";
-    hideBanner();
+    if ($("banner").dataset.kind === "net") hideBanner();
     lsSet(CACHE_KEY, JSON.stringify({ members: S.members, former: S.former, formerKnown: S.formerKnown, entries: S.entries, deleted: S.deleted, log: S.log, at: S.lastSync }));
   }
   function failed(err, during, retry) {
     if (err && err.code === "pin") { showGate(pin ? "That PIN didn't work. Ask whoever set up the ledger." : ""); return; }
+    if (err && err.code === "locked") { showBanner("Too many wrong PINs were tried, so the ledger is locked for a few minutes. Try again in 15 minutes.", "note"); return; }
+    if (err && err.code === "taken") { showBanner("Someone else already has that name. Use a different one.", "note"); return; }
+    if (err && err.code === "stale") { showBanner("That wasn't saved: someone in it has moved out, or the amount looks wrong. Check it and try again.", "note"); return; }
     if (err && err.code === "not_receiver") {
-      showBanner("Only the person who received the money can confirm it. Check that \"You:\" at the top shows the right name.");
+      showBanner("Only the person who received the money can confirm it. Check that \"You:\" at the top shows the right name.", "note");
       return;
     }
     if (err && err.code === "me_pin") {
       myPin = ""; lsDel(MYPIN_KEY);
-      showWho(me, "Type your PIN to continue. It keeps others from making changes in your name.");
+      showWho(me, whoMsg());
       return;
     }
     if (err && err.code === "not_owner") {
@@ -105,26 +130,52 @@
       showAdmin(wasWrong ? "That admin PIN didn't work. Try again." : "This change needs the admin PIN.", retry && (async () => { await retry(); if (!afterAdmin) adminDone(); }));
       return;
     }
+    if (err && err.code) {
+      showBanner(during === "write" ? "Something went wrong on the server, so that wasn't saved. Try again." : "The ledger couldn't load just now. Showing the last saved copy.", during === "write" ? "note" : "net");
+      return;
+    }
     S.mode = "offline";
+    if (err && err.timeout && during === "write") { showBanner("The ledger didn't answer in time. Check the copy once it syncs before adding it again: it may have saved.", "note"); return; }
+    if (during === "read" && !$("banner").hidden && $("banner").dataset.kind === "note") return; // keep the more important note up
     showBanner(during === "write"
-      ? "That change didn't save. Check your internet and try again."
-      : "Can't reach the ledger right now. Showing the last saved copy.");
+      ? "No connection, so that wasn't saved. Nothing else changed. Try again when you're online."
+      : "Can't reach the ledger right now. Showing the last saved copy.", "net");
+  }
+  const whoMsg = () => me && S.members.some((m) => m.id === me)
+    ? "Type your PIN to continue. It keeps others from making changes in your name."
+    : "Pick your name and type your PIN first. Every change is saved with who made it.";
+  // Changes need a name + PIN once the flat uses personal PINs (the server checks too).
+  function canWrite() {
+    if (S.mode === "demo" || adminPin || !S.members.some((m) => m.hasPin)) return true;
+    if (S.members.some((m) => m.id === me) && myPin) return true;
+    showWho(me, whoMsg());
+    return false;
   }
   async function refresh() {
     if (S.mode === "demo" || S.busy) { render(); return; }
     S.busy++; render();
-    try { apply(await call({ action: "get" })); } catch (e) { failed(e, "read"); }
+    const seq = S.wseq;
+    try { const data = await call({ action: "get" }); if (seq === S.wseq) apply(data); } catch (e) { failed(e, "read"); }
     S.busy--; render();
   }
   // Optimistic write: change the screen now, then save; the server's reply becomes the truth.
+  // If it fails, the screen goes back to how it was, so nothing looks saved that isn't.
   async function write(payload, localChange) {
+    if (!canWrite()) return false;
+    const before = { entries: S.entries, deleted: S.deleted, members: S.members, former: S.former };
+    const my = ++S.wseq;
     localChange();
     if (S.mode === "demo") { lsSet(DEMO_KEY, JSON.stringify({ members: S.members, former: S.former, entries: S.entries, deleted: S.deleted })); render(); return true; }
     S.busy++; render();
-    let ok = true;
-    try { apply(await call(payload)); } catch (e) { ok = false; failed(e, "write", () => write(payload, localChange)); }
+    let ok = true, err = null;
+    try { const data = await call(payload); if (my === S.wseq) apply(data); }
+    catch (e) {
+      ok = false; err = e;
+      if (my === S.wseq) Object.assign(S, before);
+      failed(e, "write", () => write(payload, localChange));
+    }
     S.busy--;
-    if (!ok) await refresh();
+    if (!ok && (err.code || err.timeout || my !== S.wseq)) await refresh();
     render();
     return ok;
   }
@@ -154,7 +205,7 @@
     }
   });
   // One change at a time, so an out-of-date phone can't undo someone else's change.
-  const addMember = (name) => { const id = "m" + uid(); return write({ action: "member", op: "add", id, name }, () => { S.members = [...S.members, { id, name }]; }); };
+  const addMember = (name) => { const id = "m" + uid(); return write({ action: "member", op: "add", id, name }, () => { S.members = [...S.members, { id, name, joined: Date.now() + S.serverOffset }]; }); };
   const renameMember = (id, name) => write({ action: "member", op: "rename", id, name }, () => { S.members = S.members.map((m) => (m.id === id ? { ...m, name } : m)); });
   const removeMember = (id) => write({ action: "member", op: "remove", id }, () => {
     S.former = S.former.concat(S.members.filter((m) => m.id === id).map((m) => ({ ...m, left: Date.now() })));
@@ -197,7 +248,9 @@
       if (next) next();
     } catch (e) {
       adminPin = prev;
-      $("admin-err").textContent = e && e.code === "admin" ? "That admin PIN is wrong." : "Couldn't check the PIN. Check your internet and try again.";
+      $("admin-err").textContent = e && e.code === "admin" ? "That admin PIN is wrong."
+        : e && e.code === "locked" ? "Too many wrong tries. Wait 15 minutes, then try again."
+        : "Couldn't check the PIN. Check your internet and try again.";
     }
     btn.disabled = false;
   });
@@ -250,6 +303,7 @@
       flash(m.hasPin ? `Welcome back, ${m.name}.` : `PIN set. This phone is now ${m.name}'s.`);
     } catch (e) {
       $("who-err").textContent = e && e.code === "me_pin" ? "That PIN is wrong."
+        : e && e.code === "locked" ? "Too many wrong tries. Wait 15 minutes, then try again."
         : e && e.code === "bad_action" ? "The Apps Script needs updating before PINs work (see the README)."
         : "Couldn't check the PIN. Check your internet and try again.";
     }
@@ -282,7 +336,12 @@
     refresh();
   });
 
-  function showBanner(t) { const b = $("banner"); b.textContent = t; b.hidden = false; }
+  // kind "net": cleared by the next good sync. Other notes stay up for a while so they can be read.
+  function showBanner(t, kind) {
+    const b = $("banner"); b.textContent = t; b.hidden = false; b.dataset.kind = kind || "net";
+    clearTimeout(showBanner.t);
+    if (b.dataset.kind !== "net") showBanner.t = setTimeout(hideBanner, 12000);
+  }
   function hideBanner() { $("banner").hidden = true; }
 
   // ---------- maths ----------
@@ -400,7 +459,8 @@
     if (!e || e.type !== "expense") return [];
     const known = knownIds();
     const split = (e.split || []).filter((id) => known.includes(id));
-    return split.length ? allIds().filter((id) => !split.includes(id)).map(nameOf) : [];
+    const at = Number(e.createdAt) || 0; // someone who moved in later wasn't left out
+    return split.length ? S.members.filter((m) => !split.includes(m.id) && (!at || (Number(m.joined) || 0) <= at)).map((m) => m.name) : [];
   }
   const exclPill = (names) => names.length ? ` <span class="excl">(excl. ${esc(names.join(", "))})</span>` : "";
 
@@ -466,6 +526,7 @@
   }
 
   function render() {
+    rollDate();
     sanitize();
     const c = compute();
     const noPeople = S.members.length === 0;
@@ -528,7 +589,7 @@
     $("balances").innerHTML = bh;
 
     for (const g in groups) { const el = $("c-" + g); if (el) el.innerHTML = chipHTML(g); }
-    const amt = parseFloat(($("e-amount").value || "").replace(",", "."));
+    const amt = parseAmount($("e-amount").value);
     const splitN = (S.exp.split || allIds()).length;
     $("e-hint").textContent = amt > 0 && splitN ? `${money(amt / splitN)} each for ${splitN} ${splitN === 1 ? "person" : "people"}${S.exp.paidBy === KITTY ? ", paid from the kitty" : ""}.` : "";
 
@@ -547,7 +608,7 @@
     const pendingHTML = pending.map((p) => `<div class="tx wait"><span class="what"><b>${esc(nameOf(p.from))}</b> paid <b>${esc(nameOf(p.to))}</b> ${money(p.amount)}<br><span class="hint">Waiting for ${esc(nameOf(p.to))} to confirm</span></span>
       <span class="row" style="align-items:center;gap:8px">${canConfirm(p)
         ? `<button class="btn small" type="button" data-act="confirm" data-id="${esc(p.id)}">Got it</button><button class="btn small ghost" type="button" data-act="reject" data-id="${esc(p.id)}">Not received</button>`
-        : `<span class="pill-wait">Pending</span>`}</span></div>`).join("");
+        : `<button type="button" class="pill-wait" data-act="unlock-confirm" data-id="${esc(p.id)}" title="Admin: confirm or reject for them">Pending</button>`}</span></div>`).join("");
     $("settle").innerHTML = noPeople ? `<p class="empty">Nothing to settle yet.</p>` : pendingHTML +
       (tx.length ? tx.map((t, i) => {
         const isK = t.from === KITTY || t.to === KITTY;
@@ -673,6 +734,11 @@
       if (!afterAdmin) adminDone();
       return;
     }
+    if (a.dataset.act === "unlock-confirm") {
+      const p = S.entries.find((x) => x.id === a.dataset.id); if (!p) return;
+      showAdmin(`Only ${nameOf(p.to)} can confirm this payment. With the admin PIN you can confirm or reject it for them.`, render);
+      return;
+    }
     if (a.dataset.act === "restore") {
       a.disabled = true;
       if (await restoreEntry(a.dataset.id)) flash("Entry restored.");
@@ -747,26 +813,39 @@
   $("ledger-more").addEventListener("click", () => { S.ledgerLimit += 50; render(); });
   $("people-toggle").addEventListener("click", () => { S.peopleOpen = !S.peopleOpen; $("people-err").textContent = ""; render(); if (S.peopleOpen) $("new-person").focus(); });
 
+  let adding = false; // ignore a second tap while the first is saving
   $("f-expense").addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const amount = parseFloat($("e-amount").value.replace(",", "."));
+    if (adding) return;
+    const amount = parseAmount($("e-amount").value);
     if (!(amount > 0)) { $("e-err").textContent = "Enter the amount you spent, like 250."; return; }
+    if (amount > MAX_AMOUNT) { $("e-err").textContent = "That amount looks too big. Check it."; return; }
     if (!S.exp.paidBy) { $("e-err").textContent = "Choose who paid."; return; }
     $("e-err").textContent = "";
     const entry = { type: "expense", amount: r2(amount), desc: $("e-desc").value.trim() || "Shopping", paidBy: S.exp.paidBy, split: S.exp.split || allIds(), date: $("e-date").value || today(), createdAt: Date.now() };
+    const typed = [$("e-amount").value, $("e-desc").value];
     $("e-amount").value = ""; $("e-desc").value = "";
-    if (await addEntries([entry])) { flash("Expense added."); }
+    adding = true;
+    const saved = await addEntries([entry]).finally(() => { adding = false; });
+    if (saved) flash("Expense added.");
+    else if (!$("e-amount").value && !$("e-desc").value) { [$("e-amount").value, $("e-desc").value] = typed; render(); } // not saved: keep what they typed
   });
 
   $("f-advance").addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const amount = parseFloat($("a-amount").value.replace(",", "."));
+    if (adding) return;
+    const amount = parseAmount($("a-amount").value);
     if (!(amount > 0)) { $("a-err").textContent = "Enter the advance amount, like 3000."; return; }
+    if (amount > MAX_AMOUNT) { $("a-err").textContent = "That amount looks too big. Check it."; return; }
     if (!S.adv.who) { $("a-err").textContent = "Choose who gave the advance."; return; }
     $("a-err").textContent = "";
     const entry = { type: "advance", amount: r2(amount), member: S.adv.who, desc: $("a-note").value.trim() || "Advance", date: $("a-date").value || today(), createdAt: Date.now() };
+    const typed = [$("a-amount").value, $("a-note").value];
     $("a-amount").value = ""; $("a-note").value = "";
-    if (await addEntries([entry])) flash("Advance added to the kitty.");
+    adding = true;
+    const saved = await addEntries([entry]).finally(() => { adding = false; });
+    if (saved) flash("Advance added to the kitty.");
+    else if (!$("a-amount").value && !$("a-note").value) [$("a-amount").value, $("a-note").value] = typed;
   });
 
   $("f-person").addEventListener("submit", (ev) => {
@@ -783,12 +862,26 @@
     const inp = ev.target.closest("[data-pid]"); if (!inp) return;
     const name = inp.value.trim();
     if (!name) { inp.value = nameOf(inp.dataset.pid); return; }
-    if (name !== nameOf(inp.dataset.pid)) renameMember(inp.dataset.pid, name);
+    if (name === nameOf(inp.dataset.pid)) return;
+    if (S.members.some((m) => m.id !== inp.dataset.pid && m.name.toLowerCase() === name.toLowerCase())) {
+      $("people-err").textContent = `${name} is already in the list. Use a different name.`;
+      inp.value = nameOf(inp.dataset.pid); return;
+    }
+    $("people-err").textContent = "";
+    renameMember(inp.dataset.pid, name);
   });
   $("people").addEventListener("focusout", () => setTimeout(render, 0));
 
   // ---------- start ----------
-  ["e-date", "a-date"].forEach((id) => ($(id).value = today()));
+  // Date fields start at today, and move on with the calendar if the app stays open overnight
+  // (unless someone picked a date themselves).
+  ["e-date", "a-date"].forEach((id) => ($(id).value = dateDay));
+  function rollDate() {
+    const t = today(); if (t === dateDay) return;
+    ["e-date", "a-date"].forEach((id) => { if ($(id).value === dateDay) $(id).value = t; });
+    dateDay = t;
+  }
+  document.addEventListener("visibilitychange", rollDate);
   if (S.mode === "demo") {
     try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.former = d.former || []; S.entries = d.entries || []; S.deleted = d.deleted || []; } } catch {}
     render();

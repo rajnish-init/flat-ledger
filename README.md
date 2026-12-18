@@ -8,7 +8,7 @@ A shared expense book for a flat of 4–6 people. Log purchases and advances, se
 1. Go to <https://sheets.new> and name the sheet **Flat Ledger**.
 2. In the menu, open **Extensions → Apps Script**.
 3. Delete the code that's already there, then paste in everything from [`apps-script/Code.gs`](apps-script/Code.gs).
-4. Optional: put a flat PIN on line 9, for example `const FLAT_PIN = "4521";`. Everyone types it once on their phone. Leave it as `""` for no PIN.
+4. Put a flat PIN on line 9, for example `const FLAT_PIN = "452190";`. Everyone types it once on their phone. Use 6 or more digits: the Sheet's web address is public (see "Good to know"). `""` means no PIN.
 5. Click **Save** (the disk icon).
 6. Click **Deploy → New deployment**. Click the gear next to "Select type" and choose **Web app**.
    - Execute as: **Me**
@@ -39,18 +39,23 @@ window.FLAT_LEDGER_API = "https://script.google.com/macros/s/AKfy..../exec";
 - **Admin PIN:** set `ADMIN_PIN` near the top of `Code.gs` and keep it to yourself.
 - **The admin PIN is never saved on a phone.** Typing it unlocks one admin action (one delete, one removal, one PIN reset, one confirm). Then the phone locks again. It also locks after a minute, or as soon as the phone is locked or the app is closed. So it's safe to type it on a flatmate's phone. If you think someone has seen it, change `ADMIN_PIN` in `Code.gs` and redeploy (Deploy → Manage deployments → Edit → New version).
 - **15-minute rule:** only the person who added an entry can delete it, and only within 15 minutes of adding it, to fix typos. For everyone else, and after 15 minutes, the entry shows a lock and deleting it needs the admin PIN. Removing a flatmate always needs the admin PIN.
-- **Nothing is really deleted:** deleted entries go to **Latest activity → See all → Recently deleted**, where anyone can **Restore** them. In the Sheet they stay in the Entries tab with `deletedAt` and `deletedBy` filled in.
-- **Who did what:** each phone picks its owner's name once, and that person sets their own 4–8 digit **personal PIN** the first time. Switching the phone to someone else's name needs their PIN, so nobody can confirm a payment or delete an entry as someone else. Every change is listed under **Latest activity** and in the **Log** tab of the Sheet.
+- **Nothing is really deleted:** deleted entries go to **Latest activity → See all → Recently deleted**, where anyone can **Restore** them (restoring a "moved out" balance share needs the admin PIN). In the Sheet they stay in the Entries tab with `deletedAt` and `deletedBy` filled in.
+- **Who did what:** each phone picks its owner's name once, and that person sets their own 4–8 digit **personal PIN** the first time. Once anyone has a personal PIN, every change needs a name and that person's PIN. A phone that tapped **Not now** can look but not change anything, and it's asked for a name when it tries. Switching the phone to someone else's name needs their PIN, so nobody can confirm a payment or delete an entry as someone else. Every change is listed under **Latest activity** and in the **Log** tab of the Sheet.
+- **Wrong PINs:** after 10 wrong tries of the admin PIN, or of one person's PIN, that PIN stops working for 15 minutes. After 50 wrong flat PINs, the ledger is locked for everyone for 10 minutes. This stops anyone from finding a PIN by trying every number.
 - **Forgot a personal PIN:** tap **Forgot PIN?** and enter the admin PIN, or clear that person's `pinHash` cell in the Members tab. They then pick a new one.
-- **Settling up needs both sides:** when A taps **Mark paid** for "A pays B", the payment waits for B. B's phone shows "Did you get this money?" at the top. It only counts in the balances after B taps **Yes, got it**. If B taps **No**, it's cancelled and shows as rejected in the activity. Payments to or from the kitty don't need confirming. Right after unlocking with the admin PIN, you can confirm on someone's behalf.
+- **Settling up needs both sides:** when A taps **Mark paid** for "A pays B", the payment waits for B. B's phone shows "Did you get this money?" at the top. It only counts in the balances after B taps **Yes, got it**. If B taps **No**, it's cancelled and shows as rejected in the activity. Payments to or from the kitty don't need confirming. If the person can't confirm, the admin can tap **Pending** and enter the admin PIN to confirm or reject it for them.
 - **Someone moving out:** settle up first, so their balance is ₹0 and no payment is waiting to be confirmed. Then tap **Remove** (needs the admin PIN). Their past entries stay in the copy with their name, and nobody's balance changes. In the Sheet they stay in the Members tab with a `left` date.
 - **Removing someone who hasn't settled (admin only):** tap **Remove** twice and enter the admin PIN. Whatever they still owe (or are owed) is shared equally by everyone left: if they owed ₹300 and 5 remain, each of the 5 owes ₹60 more; if they were owed ₹300, each owes ₹60 less and the leaver doesn't get it back. This shows in the copy as "<name> moved out", and it can be deleted with the admin PIN to undo it.
 - **Last resort:** in the Sheet, use **File → Version history** to go back to any earlier state.
 
 ## Good to know
-- **Anyone with the link can add or delete entries.** Keep it inside the flat's group, or set a PIN.
+- **Anyone with the link and the flat PIN can see the ledger.** Keep both inside the flat's group.
+- **Typing amounts:** `1,200` and `1,25,000` are read as thousands; `12.50` (or `12,5`) as decimals. Amounts over ₹1 crore are refused as typos.
+- **No internet?** The entry isn't saved, and the app says so. What you typed stays in the form, so tap **Add** again once you're back online.
+- **Flatmate names must be different**, so balances can't be mixed up.
+- **Someone moving in:** add them under **Flatmates**. Older entries don't list them as "excluded", since they weren't living there yet.
 - On a free GitHub account, the repository has to be public for Pages to work. People who find the repository can see the Sheet's web address, so set a PIN if that bothers you.
 - Phones check for new entries every 15 seconds, and whenever someone opens the app. Tap the status pill at the top to refresh straight away.
 - **The Sheet is your backup.** The `Members` and `Entries` tabs hold everything. You can read them, but edit them only if you know what you're changing: names are matched by the id in column A.
-- **If you change `Code.gs` later:** go to **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. The URL stays the same.
+- **If you change `Code.gs` later:** go to **Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy**. The URL stays the same. New versions add any new Sheet columns by themselves (for example `joined` in Members), and older phones keep working.
 - Without a URL in `config.js`, the app runs in demo mode and saves to that device only.
