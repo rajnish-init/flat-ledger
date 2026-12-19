@@ -211,8 +211,14 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: pointer; min-height: 32px; }
 .ent.pending .amt { color: var(--muted); text-decoration: underline dotted; }
 .book-tabs { max-width: 420px; background: var(--sheet); border: 1px solid var(--line); }
+.book-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding-block: 9px; }
+.book-tabs .ico { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .book-tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
 .book-hint { background: var(--accent-soft); }
+/* Personal gets its own accent, so it's always clear which book you're adding to. */
+body[data-book="p"] { --accent: #7a3fc4; --accent-soft: #f1e9fc; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) body[data-book="p"] { --accent: #c3a2ff; --accent-soft: #2e2350; } }
+:root[data-theme="dark"] body[data-book="p"] { --accent: #c3a2ff; --accent-soft: #2e2350; }
 .del.locked { color: var(--muted); opacity: 0.7; display: inline-flex; align-items: center; }
 </style>
 </head>
@@ -237,8 +243,8 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
   </section>
 
   <div class="tabs book-tabs" id="book-tabs" role="tablist" aria-label="Which expenses" hidden>
-    <button type="button" role="tab" data-book="" aria-selected="true">Flat</button>
-    <button type="button" role="tab" data-book="p" aria-selected="false">Personal</button>
+    <button type="button" role="tab" data-book="" aria-selected="true"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 10.2 12 3.5l8.5 6.7"/><path d="M5.5 8.8V19a1.5 1.5 0 0 0 1.5 1.5h3.2v-5.2a1.8 1.8 0 0 1 3.6 0v5.2H17a1.5 1.5 0 0 0 1.5-1.5V8.8"/></svg>Flat</button>
+    <button type="button" role="tab" data-book="p" aria-selected="false"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.3"/><path d="M2.8 20a6.2 6.2 0 0 1 12.4 0"/><path d="M15.6 4.9a3.3 3.3 0 0 1 0 6.2"/><path d="M17.6 14.3A6.2 6.2 0 0 1 21.2 20"/></svg>Personal</button>
   </div>
   <p class="banner book-hint" id="book-hint" hidden>For things only some of you share, like a dinner out, a movie or a trip. One person pays, and each person owes them their part. None of this touches the flat's balances or the kitty.</p>
 
@@ -278,7 +284,7 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
         </div>
         <label class="field"><span>What was it?</span><input type="text" id="e-desc" list="e-items" autocomplete="off" placeholder="Vegetables, milk, gas cylinder…" maxlength="80"><datalist id="e-items"></datalist></label>
         <div class="field"><span class="lbl">Paid by</span><div class="chips" id="c-exp-paid"></div></div>
-        <div class="field"><span class="lbl">Split between <button type="button" class="linkbtn" data-g="exp-split" data-id="__all">Everyone</button></span><div class="chips" id="c-exp-split"></div></div>
+        <div class="field"><span class="lbl"><span id="split-label">Split between</span> <button type="button" class="linkbtn" data-g="exp-split" data-id="__all">Everyone</button></span><div class="chips" id="c-exp-split"></div></div>
         <p class="hint" id="e-hint"></p>
         <p class="err" id="e-err"></p>
         <button class="btn" type="submit" id="e-submit">Add expense</button>
@@ -379,6 +385,6 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
   </div>
 </div>
 <script src="config.js?v=5"></script>
-<script src="app.js?v=22"></script>
+<script src="app.js?v=23"></script>
 </body>
 </html>

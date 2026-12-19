@@ -606,6 +606,9 @@
     $("settle-sub").textContent = P_ ? "Each pair settles between themselves" : "Fewest payments to clear everything";
     $("ledger-title").textContent = P_ ? "Personal copy" : "The copy";
     $("add-tabs").hidden = P_;
+    document.body.dataset.book = S.book;
+    $("split-label").textContent = P_ ? "Who shared it?" : "Split between";
+    $("e-desc").placeholder = P_ ? "Dinner, movie, cab…" : "Vegetables, milk, gas cylinder…";
     if (P_) S.tab = "expense";
 
     // layout + flatmates panel (open for first-time setup, folded away after)
