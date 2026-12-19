@@ -473,9 +473,9 @@ function confirmPayment_(id, decision, by, isAdmin) {
   f.sh.getRange(f.row._row, ENTRY_COLS.indexOf("status") + 1).setValue(decision);
   if (decision === "rejected") {
     f.sh.getRange(f.row._row, ENTRY_COLS.indexOf("deletedAt") + 1, 1, 2).setValues([[Date.now(), by]]);
-    log_(by, "Payment rejected", nameOf_(members, e.to) + " didn't get " + money_(e.amount) + " from " + nameOf_(members, e.from), id);
+    log_(by, "Payment rejected", (e.book === "p" ? "Personal · " : "") + nameOf_(members, e.to) + " didn't get " + money_(e.amount) + " from " + nameOf_(members, e.from), id);
   } else {
-    log_(by, "Payment confirmed", nameOf_(members, e.to) + " got " + money_(e.amount) + " from " + nameOf_(members, e.from), id);
+    log_(by, "Payment confirmed", (e.book === "p" ? "Personal · " : "") + nameOf_(members, e.to) + " got " + money_(e.amount) + " from " + nameOf_(members, e.from), id);
   }
   return null;
 }

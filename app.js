@@ -531,29 +531,34 @@
   function renderActivity() {
     const card = $("activity");
     const connected = S.mode !== "demo";
-    const logs = S.log;
+    // Flat and Personal each have their own activity: a change belongs to the book of the entry it's about
+    // (flatmate and PIN changes go with the flat).
+    const byId = new Map([...S.entries, ...S.deleted].map((e) => [e.id, e]));
+    const logIsP = (l) => { const e = byId.get(l.entryId); return e ? isP(e) : /^Personal · /.test(l.details || ""); };
+    const logs = S.log.filter((l) => logIsP(l) === personal());
+    const dels = S.deleted.filter(inBook);
     const showN = S.actOpen ? 30 : 3;
     $("act-tabs").hidden = !S.actOpen;
     $("act-toggle").textContent = S.actOpen ? "Show less" : "See all";
-    $("act-toggle").hidden = !S.actOpen && logs.length <= 3 && !S.deleted.length;
+    $("act-toggle").hidden = !S.actOpen && logs.length <= 3 && !dels.length;
     $("act-toggle").setAttribute("aria-expanded", String(S.actOpen));
     document.querySelectorAll("[data-atab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.atab === S.actTab)));
-    $("del-count").textContent = S.deleted.length ? ` (${S.deleted.length})` : "";
+    $("del-count").textContent = dels.length ? ` (${dels.length})` : "";
+    $("act-title").textContent = personal() ? "Latest personal activity" : "Latest activity";
 
     let h = "";
     if (S.actOpen && S.actTab === "deleted") {
-      h = S.deleted.length ? S.deleted.slice(0, 30).map((e) => {
+      h = dels.length ? dels.slice(0, 30).map((e) => {
         const what = e.type === "expense" ? (e.desc || "Expense") : e.type === "advance" ? `Advance from ${nameOf(e.member)}` : e.type === "writeoff" ? `${nameOf(e.member)} moved out` : `${nameOf(e.from)} → ${nameOf(e.to)}`;
-        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(Math.abs(Number(e.amount) || 0))}${exclPill(excludedOf(e))}<span class="meta">${isP(e) ? "Personal · " : ""}${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
+        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(Math.abs(Number(e.amount) || 0))}${exclPill(excludedOf(e))}<span class="meta">${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
           <button type="button" class="btn small ghost" data-act="restore" data-id="${esc(e.id)}">Restore</button></div>`;
       }).join("") : `<p class="empty">Nothing deleted. Deleted entries show up here so they can be restored.</p>`;
     } else if (!connected) {
       h = `<p class="empty">Changes are recorded here once the app is connected to your Google Sheet.</p>`;
     } else if (!logs.length) {
-      h = `<p class="empty">No changes yet. Every entry added or removed will show here, with who did it.</p>`;
+      h = `<p class="empty">${personal() ? "No personal changes yet." : "No changes yet."} Every entry added or removed will show here, with who did it.</p>`;
     } else {
-      const byId = new Map([...S.entries, ...S.deleted].map((e) => [e.id, e]));
-      h = logs.slice(0, showN).map((l) => `<div class="act-row"><span class="act-tag ${ACTION_CLASS[l.action] || ""}">${esc(l.action)}</span><span class="act-what">${esc(String(l.details || "").replace(/ · excluding .*$/, ""))}${exclPill(excludedOf(byId.get(l.entryId) || guessEntry(l.details)))}<span class="meta">${esc(l.who || "Someone")} · ${esc(ago(l.time, true))}</span></span></div>`).join("");
+      h = logs.slice(0, showN).map((l) => `<div class="act-row"><span class="act-tag ${ACTION_CLASS[l.action] || ""}">${esc(l.action)}</span><span class="act-what">${esc(String(l.details || "").replace(/^Personal · /, "").replace(/ · excluding .*$/, ""))}${exclPill(excludedOf(byId.get(l.entryId) || guessEntry(l.details)))}<span class="meta">${esc(l.who || "Someone")} · ${esc(ago(l.time, true))}</span></span></div>`).join("");
     }
     card.innerHTML = h;
   }

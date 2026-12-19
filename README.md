@@ -55,7 +55,7 @@ When two or three of you go out and one person pays, switch to **Personal** at t
 - **Settling up works the same as the flat's.** Tap **Mark paid**, and the other person confirms.
 - **It never touches the flat's balances or the kitty.** There are no advances in Personal, and the kitty can't pay.
 - **Personal opens on "Only me"**, showing just what you were part of. Anyone in the flat can switch to **Everyone**, so it's separate, not secret.
-- **Deleting works as in the flat**, under the same rules: delete within 15 minutes, otherwise the admin PIN, and anything deleted shows under Recently deleted.
+- **Personal has its own Latest activity and Recently deleted.** Deleting follows the same rules as the flat: delete your own entry within 15 minutes, otherwise use the admin PIN. Flatmate and PIN changes show under Flat.
 - **Someone moving out:** removing a flatmate still works if they have personal debts. Those debts stay under Personal until they're paid.
 - **Needs the updated `Code.gs`.** Until it's deployed, the Personal switch stays hidden. In the Sheet, personal rows have `p` in the `book` column of Entries.
 

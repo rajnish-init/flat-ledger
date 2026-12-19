@@ -236,9 +236,15 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
     <div id="confirm-list"></div>
   </section>
 
+  <div class="tabs book-tabs" id="book-tabs" role="tablist" aria-label="Which expenses" hidden>
+    <button type="button" role="tab" data-book="" aria-selected="true">Flat</button>
+    <button type="button" role="tab" data-book="p" aria-selected="false">Personal</button>
+  </div>
+  <p class="banner book-hint" id="book-hint" hidden>For things only some of you share, like a dinner out, a movie or a trip. One person pays, and each person owes them their part. None of this touches the flat's balances or the kitty.</p>
+
   <section class="card activity-card" aria-label="Latest activity">
     <div class="sec-head">
-      <h2>Latest activity</h2>
+      <h2 id="act-title">Latest activity</h2>
       <button type="button" class="linkbtn" id="act-toggle" aria-expanded="false" aria-controls="activity">See all</button>
     </div>
     <div class="tabs" id="act-tabs" role="tablist" aria-label="Activity" hidden>
@@ -247,12 +253,6 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
     </div>
     <div id="activity"></div>
   </section>
-
-  <div class="tabs book-tabs" id="book-tabs" role="tablist" aria-label="Which expenses" hidden>
-    <button type="button" role="tab" data-book="" aria-selected="true">Flat</button>
-    <button type="button" role="tab" data-book="p" aria-selected="false">Personal</button>
-  </div>
-  <p class="banner book-hint" id="book-hint" hidden>For things only some of you share, like a dinner out, a movie or a trip. One person pays, and each person owes them their part. None of this touches the flat's balances or the kitty.</p>
 
   <main class="grid" id="grid">
     <section class="card area-balances">
@@ -379,6 +379,6 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
   </div>
 </div>
 <script src="config.js?v=5"></script>
-<script src="app.js?v=20"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>
