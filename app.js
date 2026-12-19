@@ -7,6 +7,7 @@
   const ME_KEY = "flat-ledger-usual-payer"; // remembers who usually pays on this phone
   const ID_KEY = "flat-ledger-me";          // whose phone this is (recorded with every change)
   const ADMIN_KEY = "flat-ledger-admin";    // admin PIN
+  const BOOK_KEY = "flat-ledger-book";      // which book this phone last looked at: "" (flat) or "p" (personal)
   const POLL_MS = 15000;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -51,6 +52,10 @@
     ledgerLimit: 25,
     exp: { paidBy: null, split: null },
     adv: { who: null },
+    // Personal book: costs only some flatmates share (a dinner out, a trip). Never touches the flat's balances.
+    book: "",
+    personalKnown: !API, // true once the server keeps personal entries apart (demo mode always can)
+    pexp: { paidBy: null, split: null },
   };
   let pin = lsGet(PIN_KEY) || "";
   let dateDay = today(); // the day the date fields were last set to
@@ -96,7 +101,8 @@
     S.members = data.members || [];
     S.formerKnown = Array.isArray(data.former);
     S.former = data.former || [];
-    S.entries = data.entries || [];
+    S.personalKnown = Array.isArray(data.personal);
+    S.entries = (data.entries || []).concat((data.personal || []).map((e) => ({ ...e, book: "p" })));
     S.deleted = data.deleted || [];
     S.log = data.log || [];
     if (data.now) S.serverOffset = data.now - Date.now();
@@ -104,7 +110,7 @@
     S.lastSync = Date.now();
     S.mode = "synced";
     if ($("banner").dataset.kind === "net") hideBanner();
-    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, former: S.former, formerKnown: S.formerKnown, entries: S.entries, deleted: S.deleted, log: S.log, at: S.lastSync }));
+    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, former: S.former, formerKnown: S.formerKnown, entries: S.entries, personalKnown: S.personalKnown, deleted: S.deleted, log: S.log, at: S.lastSync }));
   }
   function failed(err, during, retry) {
     if (err && err.code === "pin") { showGate(pin ? "That PIN didn't work. Ask whoever set up the ledger." : ""); return; }
@@ -350,11 +356,51 @@
   const knownIds = () => allIds().concat(S.former.map((m) => m.id));     // plus those who moved out
 
   const isPending = (e) => e.type === "payment" && e.status === "pending";
+  const isP = (e) => e.book === "p";
+  const inBook = (e) => isP(e) === (S.book === "p");
+  const personal = () => S.book === "p";
+
+  // Personal book: each pair settles between themselves, so nobody is told to pay someone
+  // they never went out with.
+  function pcompute(includePending) {
+    const b = {}, pair = new Map(); // pair "a|b" (a < b): > 0 means a owes b
+    const person = (id) => (b[id] = b[id] || { paid: 0, share: 0, sent: 0, recv: 0 });
+    S.members.concat(S.former).forEach((m) => person(m.id));
+    const owe = (from, to, amt) => {
+      if (!from || !to || from === to || !amt) return;
+      const k = from < to ? from + "|" + to : to + "|" + from;
+      pair.set(k, (pair.get(k) || 0) + (from < to ? amt : -amt));
+    };
+    let spent = 0;
+    for (const e of S.entries) {
+      if (!isP(e)) continue;
+      const amt = Number(e.amount) || 0;
+      if (e.type === "expense") {
+        const split = (e.split || []).filter(Boolean);
+        if (!split.length) continue;
+        spent += amt;
+        person(e.paidBy).paid += amt;
+        split.forEach((id) => { person(id).share += amt / split.length; owe(id, e.paidBy, amt / split.length); });
+      } else if (e.type === "payment") {
+        if (isPending(e) && !includePending) continue;
+        person(e.from).sent += amt; person(e.to).recv += amt;
+        owe(e.to, e.from, amt); // paying back means you now owe that much less
+      }
+    }
+    for (const id in b) { const x = b[id]; x.net = x.paid + x.sent - x.share - x.recv; }
+    const debts = [];
+    for (const [k, v] of pair) {
+      const [x, y] = k.split("|");
+      if (Math.abs(v) > 0.009) debts.push(v > 0 ? { from: x, to: y, amount: r2(v) } : { from: y, to: x, amount: r2(-v) });
+    }
+    return { b, debts, spent };
+  }
   function compute(includePending) {
     const b = {};
     S.members.concat(S.former).forEach((m) => (b[m.id] = { adv: 0, paid: 0, share: 0, sent: 0, recv: 0, adj: 0 }));
     let kittyIn = 0, kittyOut = 0, spent = 0;
     for (const e of S.entries) {
+      if (isP(e)) continue; // personal entries have their own maths (pcompute)
       const amt = Number(e.amount) || 0;
       if (e.type === "expense") {
         spent += amt;
@@ -411,22 +457,33 @@
     };
     fix(S.exp);
     if (!ids.includes(S.adv.who)) S.adv.who = ids[0] || null;
+    // Personal: no kitty, and the split is whoever you pick (it starts with the payer and stays as you left it).
+    const p = S.pexp;
+    if (!ids.length) return; // not loaded yet: decide the starting split once the names are here
+    if (!ids.includes(p.paidBy)) p.paidBy = ids.includes(me) ? me : ids.includes(usual) ? usual : (ids[0] || null);
+    p.split = p.split ? p.split.filter((id) => ids.includes(id)) : (p.paidBy ? [p.paidBy] : []);
   }
+  const exp = () => (personal() ? S.pexp : S.exp);
   const groups = {
-    "exp-paid": { obj: () => S.exp, key: "paidBy", multi: false, kitty: true },
-    "exp-split": { obj: () => S.exp, key: "split", multi: true },
+    "exp-paid": { obj: exp, key: "paidBy", multi: false, kitty: true },
+    "exp-split": { obj: exp, key: "split", multi: true },
     "adv-who": { obj: () => S.adv, key: "who", multi: false },
   };
   function chipHTML(g) {
     const G = groups[g]; const o = G.obj(); const v = o[G.key];
     const sel = G.multi ? (v || allIds()) : [v];
     let h = S.members.map((m) => `<button type="button" class="chip" data-g="${g}" data-id="${esc(m.id)}" aria-pressed="${sel.includes(m.id)}">${esc(m.name)}</button>`).join("");
-    if (G.kitty && h) h += `<button type="button" class="chip k" data-g="${g}" data-id="${KITTY}" aria-pressed="${v === KITTY}">Kitty (advance money)</button>`;
+    if (G.kitty && h && !personal()) h += `<button type="button" class="chip k" data-g="${g}" data-id="${KITTY}" aria-pressed="${v === KITTY}">Kitty (advance money)</button>`;
     return h || `<span class="hint">Add flatmates first.</span>`;
   }
   function toggleChip(g, id) {
     const G = groups[g]; if (!G) return; const o = G.obj();
     if (!G.multi) { o[G.key] = id; if (g === "exp-paid" && id !== KITTY) lsSet(ME_KEY, id); }
+    else if (personal()) { // personal split: any set of people, even none while picking
+      const cur = new Set(o[G.key] || []);
+      if (id === "__all") allIds().forEach((x) => cur.add(x)); else if (cur.has(id)) cur.delete(id); else cur.add(id);
+      o[G.key] = [...cur];
+    }
     else if (id === "__all") o[G.key] = null;
     else {
       const cur = new Set(o[G.key] || allIds());
@@ -456,7 +513,7 @@
 
   // Names of flatmates left out of an expense's split ([] when split among everyone).
   function excludedOf(e) {
-    if (!e || e.type !== "expense") return [];
+    if (!e || e.type !== "expense" || isP(e)) return [];
     const known = knownIds();
     const split = (e.split || []).filter((id) => known.includes(id));
     const at = Number(e.createdAt) || 0; // someone who moved in later wasn't left out
@@ -487,7 +544,7 @@
     if (S.actOpen && S.actTab === "deleted") {
       h = S.deleted.length ? S.deleted.slice(0, 30).map((e) => {
         const what = e.type === "expense" ? (e.desc || "Expense") : e.type === "advance" ? `Advance from ${nameOf(e.member)}` : e.type === "writeoff" ? `${nameOf(e.member)} moved out` : `${nameOf(e.from)} → ${nameOf(e.to)}`;
-        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(Math.abs(Number(e.amount) || 0))}${exclPill(excludedOf(e))}<span class="meta">${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
+        return `<div class="act-row"><span class="act-tag del">${e.status === "rejected" ? "Rejected" : "Deleted"}</span><span class="act-what"><b>${esc(what)}</b> ${money(Math.abs(Number(e.amount) || 0))}${exclPill(excludedOf(e))}<span class="meta">${isP(e) ? "Personal · " : ""}${e.status === "rejected" ? "not received, says" : "by"} ${esc(e.deletedBy ? nameOf(e.deletedBy) : "someone")} · ${esc(ago(e.deletedAt, true))}</span></span>
           <button type="button" class="btn small ghost" data-act="restore" data-id="${esc(e.id)}">Restore</button></div>`;
       }).join("") : `<p class="empty">Nothing deleted. Deleted entries show up here so they can be restored.</p>`;
     } else if (!connected) {
@@ -506,7 +563,7 @@
   function renderItems() {
     const seen = new Map(); // lower-case name -> {name, n, last}
     for (const e of S.entries) {
-      if (e.type !== "expense") continue;
+      if (e.type !== "expense" || !inBook(e)) continue;
       const name = String(e.desc || "").trim().replace(/\s+/g, " ");
       if (!name) continue;
       const k = name.toLowerCase();
@@ -527,11 +584,24 @@
 
   function render() {
     rollDate();
+    if (!S.personalKnown) S.book = ""; // the Apps Script must be updated before personal entries can be kept apart
     sanitize();
     const c = compute();
+    const P_ = personal();
+    const pc = P_ ? pcompute() : null;
     const noPeople = S.members.length === 0;
     const loading = S.mode === "loading" && !S.entries.length && !S.members.length;
     const setup = noPeople && !loading;
+
+    // which book: the flat's shared costs, or personal ones between some of you
+    $("book-tabs").hidden = !S.personalKnown || noPeople;
+    document.querySelectorAll("[data-book]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.book === S.book)));
+    $("book-hint").hidden = !P_;
+    $("bal-title").textContent = P_ ? "Personal balances" : "Who owes what";
+    $("settle-sub").textContent = P_ ? "Each pair settles between themselves" : "Fewest payments to clear everything";
+    $("ledger-title").textContent = P_ ? "Personal copy" : "The copy";
+    $("add-tabs").hidden = P_;
+    if (P_) S.tab = "expense";
 
     // layout + flatmates panel (open for first-time setup, folded away after)
     $("grid").classList.toggle("setup", setup);
@@ -563,11 +633,30 @@
     renderActivity();
     renderItems();
 
-    $("totals").textContent = S.entries.length ? `Total spent ${money(c.spent)}` : "";
+    const spent = P_ ? pc.spent : c.spent;
+    $("totals").textContent = spent ? `Total spent ${money(spent)}` : "";
 
     // balances
     let bh = "";
     if (loading) bh = `<p class="empty">Loading the ledger…</p>`;
+    else if (P_ && !noPeople) {
+      const used = S.entries.some(isP);
+      if (!used) bh = `<p class="empty">Nothing here yet. When a few of you go out and one person pays, add it here and pick who shared it. It's kept apart from the flat's balances and the kitty.</p>`;
+      else {
+        const show = S.members.concat(S.former.filter((m) => Math.abs(pc.b[m.id]?.net || 0) > 0.009));
+        bh = show.map((m) => {
+          const x = pc.b[m.id]; const n = r2(x.net);
+          const cls = n > 0.009 ? "pos" : n < -0.009 ? "neg" : "zero";
+          const tag = cls === "pos" ? "Gets back" : cls === "neg" ? "Owes" : "All square";
+          const parts = [];
+          if (x.paid) parts.push(`Paid ${money(x.paid)}`);
+          if (x.share) parts.push(`Share ${money(x.share)}`);
+          const settled = x.sent - x.recv;
+          if (Math.abs(settled) > 0.009) parts.push(`${settled > 0 ? "Settled out" : "Settled in"} ${money(settled)}`);
+          return `<div class="bal ${cls}"><span class="who">${esc(m.name)}</span><span class="tag">${tag}</span><span class="net num">${cls === "zero" ? "₹0" : money(n)}</span><span class="brk num">${parts.join(" · ") || "Nothing yet"}</span></div>`;
+        }).join("");
+      }
+    }
     else if (noPeople) bh = `<p class="empty">Start by adding the people in your flat under <b>Flatmates</b>. Then add each expense or advance as it happens, and this box will show who gets money back and who owes.</p>`;
     else {
       bh = S.members.map((m) => {
@@ -590,10 +679,19 @@
 
     for (const g in groups) { const el = $("c-" + g); if (el) el.innerHTML = chipHTML(g); }
     const amt = parseAmount($("e-amount").value);
-    const splitN = (S.exp.split || allIds()).length;
-    $("e-hint").textContent = amt > 0 && splitN ? `${money(amt / splitN)} each for ${splitN} ${splitN === 1 ? "person" : "people"}${S.exp.paidBy === KITTY ? ", paid from the kitty" : ""}.` : "";
+    if (P_) {
+      const sp = S.pexp.split || [], payer = S.pexp.paidBy;
+      const owers = sp.filter((id) => id !== payer);
+      $("e-hint").textContent = !sp.length ? "Tap everyone who shared it (include yourself if you did)."
+        : !owers.length ? `Tap who ${nameOf(payer)} paid for.`
+        : amt > 0 ? `${money(amt / sp.length)} each. ${owers.map(nameOf).join(", ")} ${owers.length === 1 ? "owes" : "each owe"} ${nameOf(payer)} ${money(amt / sp.length)}.` : "";
+    } else {
+      const splitN = (S.exp.split || allIds()).length;
+      $("e-hint").textContent = amt > 0 && splitN ? `${money(amt / splitN)} each for ${splitN} ${splitN === 1 ? "person" : "people"}${S.exp.paidBy === KITTY ? ", paid from the kitty" : ""}.` : "";
+    }
+    $("e-submit").textContent = P_ ? "Add personal expense" : "Add expense";
 
-    document.querySelectorAll(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === S.tab)));
+    document.querySelectorAll("[data-tab]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.tab === S.tab)));
     $("f-expense").hidden = S.tab !== "expense";
     $("f-advance").hidden = S.tab !== "advance";
 
@@ -601,9 +699,11 @@
     ["e-submit", "a-submit"].forEach((id) => ($(id).disabled = lock));
 
     // settle
-    const tx = noPeople ? [] : settle(compute(true));
-    S._tx = tx;
-    const pending = S.entries.filter(isPending);
+    let tx = noPeople ? [] : P_ ? pcompute(true).debts : settle(compute(true));
+    if (P_) tx.sort((a, b) => ((b.from === me || b.to === me) - (a.from === me || a.to === me)) || b.amount - a.amount); // yours first
+    S._tx = tx.map((t) => ({ ...t, book: S.book }));
+    const pendingAll = S.entries.filter(isPending);
+    const pending = pendingAll.filter(inBook);
     const canConfirm = (p) => p.to === me || !!adminPin;
     const pendingHTML = pending.map((p) => `<div class="tx wait"><span class="what"><b>${esc(nameOf(p.from))}</b> paid <b>${esc(nameOf(p.to))}</b> ${money(p.amount)}<br><span class="hint">Waiting for ${esc(nameOf(p.to))} to confirm</span></span>
       <span class="row" style="align-items:center;gap:8px">${canConfirm(p)
@@ -619,16 +719,16 @@
         return `<div class="tx ${isK ? "kit" : ""}"><span class="what">${what}</span>
           <span class="row" style="align-items:center;gap:10px">${isK ? "" : `<span class="amt">${money(t.amount)}</span>`}
           <button class="btn small ghost" type="button" data-act="settle" data-i="${i}">Mark paid</button></span></div>`;
-      }).join("") : (pending.length ? "" : `<p class="empty">Everyone is square. Nothing to pay.</p>`));
+      }).join("") : (pending.length ? "" : `<p class="empty">${P_ ? "Nobody owes anyone here." : "Everyone is square. Nothing to pay."}</p>`));
 
-    // payments waiting for THIS phone's owner: ask at the top of the page
-    const mine = pending.filter((p) => p.to === me);
+    // payments waiting for THIS phone's owner (from either book): ask at the top of the page
+    const mine = pendingAll.filter((p) => p.to === me);
     $("confirm-card").hidden = !mine.length;
-    $("confirm-list").innerHTML = mine.map((p) => `<div class="act-row"><span class="act-what"><b>${esc(nameOf(p.from))}</b> marked <b>${money(p.amount)}</b> as paid to you. Did you get it?<span class="meta">${esc(ago(p.createdAt, true))}</span></span>
+    $("confirm-list").innerHTML = mine.map((p) => `<div class="act-row"><span class="act-what"><b>${esc(nameOf(p.from))}</b> marked <b>${money(p.amount)}</b> as paid to you${isP(p) ? " (personal)" : ""}. Did you get it?<span class="meta">${esc(ago(p.createdAt, true))}</span></span>
       <span class="row" style="gap:8px"><button class="btn small" type="button" data-act="confirm" data-id="${esc(p.id)}">Yes, got it</button><button class="btn small ghost" type="button" data-act="reject" data-id="${esc(p.id)}">No</button></span></div>`).join("");
 
     // month select
-    const months = [...new Set(S.entries.map((e) => (e.date || "").slice(0, 7)).filter(Boolean))].sort().reverse();
+    const months = [...new Set(S.entries.filter(inBook).map((e) => (e.date || "").slice(0, 7)).filter(Boolean))].sort().reverse();
     if (S.month !== "all" && !months.includes(S.month)) S.month = "all";
     const mlabel = (ym) => new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
     const msel = $("month");
@@ -644,13 +744,19 @@
     if (psel.dataset.h !== phtml) { psel.innerHTML = phtml; psel.dataset.h = phtml; }
     psel.value = S.person;
     const P = S.person === "all" ? null : S.person;
-    const bought = (e, id) => (e.type === "expense" && e.paidBy === id) || (e.type === "advance" && e.member === id);
+    // Flat: what someone bought. Personal: anything they were part of.
+    const bought = (e, id) => isP(e)
+      ? e.paidBy === id || e.from === id || e.to === id || (e.type === "expense" && (e.split || []).includes(id))
+      : (e.type === "expense" && e.paidBy === id) || (e.type === "advance" && e.member === id);
 
     // ledger
-    const list = S.entries.filter((e) => (S.month === "all" || (e.date || "").startsWith(S.month)) && (!P || bought(e, P)))
+    const list = S.entries.filter((e) => inBook(e) && (S.month === "all" || (e.date || "").startsWith(S.month)) && (!P || bought(e, P)))
       .slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0));
     const exps = list.filter((e) => e.type === "expense");
-    if (P) {
+    if (P && P_) {
+      const share = exps.reduce((s, e) => s + ((e.split || []).includes(P) ? (Number(e.amount) || 0) / e.split.length : 0), 0);
+      $("month-total").textContent = list.length ? `${P === me ? "Your" : nameOf(P) + "'s"} share ${money(share)}` : "";
+    } else if (P) {
       const paid = exps.reduce((s, e) => s + (Number(e.amount) || 0), 0);
       const adv = list.filter((e) => e.type === "advance").reduce((s, e) => s + (Number(e.amount) || 0), 0);
       $("month-total").textContent = list.length ? `${P === me ? "You" : nameOf(P)} bought ${money(paid)}${adv ? ` · advance ${money(adv)}` : ""}` : "";
@@ -662,7 +768,7 @@
     $("ledger-more").textContent = `Show older entries (${list.length - S.ledgerLimit} more)`;
     list.length = Math.min(list.length, S.ledgerLimit);
     if (!list.length) {
-      $("ledger").innerHTML = `<p class="empty" style="padding:14px 0 4px 56px">${loading ? "Loading…" : P ? `${esc(P === me ? "You haven't" : nameOf(P) + " hasn't")} bought anything${S.month === "all" ? "" : " this month"} yet.` : "No entries yet. Whatever you add shows up here like a page in your notebook."}</p>`;
+      $("ledger").innerHTML = `<p class="empty" style="padding:14px 0 4px 56px">${loading ? "Loading…" : P_ ? (P ? `Nothing ${P === me ? "you were" : esc(nameOf(P)) + " was"} part of${S.month === "all" ? "" : " this month"} yet.` : "No personal entries yet.") : P ? `${esc(P === me ? "You haven't" : nameOf(P) + " hasn't")} bought anything${S.month === "all" ? "" : " this month"} yet.` : "No entries yet. Whatever you add shows up here like a page in your notebook."}</p>`;
     } else {
       let h = "", lastDay = null;
       for (const e of list) {
@@ -672,7 +778,11 @@
           h += `<div class="day">${esc(d)}</div>`;
         }
         let cls = "", badge = "", desc = "", meta = "", tag = "";
-        if (e.type === "expense") {
+        if (e.type === "expense" && isP(e)) {
+          const split = e.split || [];
+          desc = e.desc || "Expense";
+          meta = `Paid by ${nameOf(e.paidBy)} · shared by ${split.map(nameOf).join(", ")} · ${money(e.amount / (split.length || 1))} each`;
+        } else if (e.type === "expense") {
           const known = knownIds();
           let split = (e.split || []).filter((id) => known.includes(id));
           if (!split.length) split = allIds();
@@ -712,6 +822,14 @@
     $("people-count").textContent = S.members.length ? `${S.members.length} ${S.members.length === 1 ? "person" : "people"}` : "";
   }
 
+  function setBook(b) {
+    S.book = b === "p" ? "p" : ""; lsSet(BOOK_KEY, S.book);
+    S.month = "all"; S.ledgerLimit = 25; S.pendingDel = null;
+    S.person = S.book === "p" && S.members.some((m) => m.id === me) ? me : "all"; // personal starts with what you were part of
+    $("e-err").textContent = "";
+    render();
+  }
+
   function flash(t) { const el = $("add-ok"); el.textContent = t; el.hidden = false; clearTimeout(flash.t); flash.t = setTimeout(() => (el.hidden = true), 2500); }
 
   // ---------- events ----------
@@ -719,6 +837,8 @@
     if (ev.target.closest("#status")) { refresh(); return; }
     const tab = ev.target.closest("[data-tab]");
     if (tab) { S.tab = tab.dataset.tab; render(); return; }
+    const bk = ev.target.closest("[data-book]");
+    if (bk) { setBook(bk.dataset.book); return; }
     const chip = ev.target.closest("[data-g]");
     if (chip) { toggleChip(chip.dataset.g, chip.dataset.id); return; }
     if (ev.target.closest("#me-chip")) { showWho(); return; }
@@ -769,6 +889,8 @@
       }
       const key = "m:" + id;
       const others = allIds().filter((x) => x !== id);
+      const pd = pcompute(true).debts.filter((t) => t.from === id || t.to === id);
+      const pnote = pd.length ? ` Personal: ${pd.map((t) => t.from === id ? `owes ${nameOf(t.to)} ${money(t.amount)}` : `${nameOf(t.from)} owes them ${money(t.amount)}`).join(", ")}. That stays under Personal until it's paid.` : "";
       if (Math.abs(net) > 0.009) {
         // Not settled: the admin can still remove them, and their balance is shared equally by everyone else.
         if (!others.length) return;
@@ -777,7 +899,7 @@
           ? `${nameOf(id)} still owes ${money(-net)}. Removing them adds ${each} to what each of the other ${others.length} owes.`
           : `${nameOf(id)} is still owed ${money(net)}. Removing them means they won't get it back: ${each} comes off what each of the other ${others.length} owes.`;
         if (S.pendingDel !== key) {
-          $("people-err").textContent = `${msg} Tap Remove? again to go ahead (admin PIN needed), or settle up first.`;
+          $("people-err").textContent = `${msg}${pnote} Tap Remove? again to go ahead (admin PIN needed), or settle up first.`;
           S.pendingDel = key; render();
           setTimeout(() => { if (S.pendingDel === key) { S.pendingDel = null; $("people-err").textContent = ""; render(); } }, 10000);
           return;
@@ -791,18 +913,18 @@
             if (await removeMember(id)) { $("people-err").textContent = ""; flash(`${nameOf(id)} removed. Their balance was shared by the other ${rest.length}.`); }
           } finally { if (!afterAdmin) adminDone(); }
         };
-        if (needsAdmin()) showAdmin(`${msg} This needs the admin PIN.`, force); else force();
+        if (needsAdmin()) showAdmin(`${msg}${pnote} This needs the admin PIN.`, force); else force();
         return;
       }
-      $("people-err").textContent = "";
-      if (needsAdmin()) { showAdmin(`Removing ${nameOf(id)} needs the admin PIN.`, () => { S.pendingDel = "m:" + id; render(); }); return; }
+      $("people-err").textContent = pnote.trim();
+      if (needsAdmin()) { showAdmin(`Removing ${nameOf(id)} needs the admin PIN.${pnote}`, () => { S.pendingDel = "m:" + id; render(); }); return; }
       if (S.pendingDel === key) { S.pendingDel = null; await removeMember(id); if (!afterAdmin) adminDone(); }
       else { S.pendingDel = key; render(); setTimeout(() => { if (S.pendingDel === key) { S.pendingDel = null; render(); } }, 4000); }
     } else if (a.dataset.act === "settle") {
       const t = S._tx[+a.dataset.i]; if (!t) return;
       a.disabled = true;
       const needsOk = t.from !== KITTY && t.to !== KITTY && S.mode !== "demo";
-      if (await addEntries([{ type: "payment", from: t.from, to: t.to, amount: t.amount, desc: "Settled up", date: today(), createdAt: Date.now() }]))
+      if (await addEntries([{ type: "payment", from: t.from, to: t.to, amount: t.amount, desc: "Settled up", date: today(), createdAt: Date.now(), ...(t.book === "p" ? { book: "p" } : {}) }]))
         flash(needsOk ? `Sent to ${nameOf(t.to)} to confirm.` : "Payment recorded.");
     }
   });
@@ -820,14 +942,19 @@
     const amount = parseAmount($("e-amount").value);
     if (!(amount > 0)) { $("e-err").textContent = "Enter the amount you spent, like 250."; return; }
     if (amount > MAX_AMOUNT) { $("e-err").textContent = "That amount looks too big. Check it."; return; }
-    if (!S.exp.paidBy) { $("e-err").textContent = "Choose who paid."; return; }
+    const P_ = personal();
+    const o = P_ ? S.pexp : S.exp;
+    if (!o.paidBy) { $("e-err").textContent = "Choose who paid."; return; }
+    if (P_ && !(o.split || []).some((id) => id !== o.paidBy)) { $("e-err").textContent = `Tap who shared it with ${nameOf(o.paidBy)}.`; return; }
     $("e-err").textContent = "";
-    const entry = { type: "expense", amount: r2(amount), desc: $("e-desc").value.trim() || "Shopping", paidBy: S.exp.paidBy, split: S.exp.split || allIds(), date: $("e-date").value || today(), createdAt: Date.now() };
+    const entry = P_
+      ? { type: "expense", book: "p", amount: r2(amount), desc: $("e-desc").value.trim() || "Outing", paidBy: o.paidBy, split: o.split.slice(), date: $("e-date").value || today(), createdAt: Date.now() }
+      : { type: "expense", amount: r2(amount), desc: $("e-desc").value.trim() || "Shopping", paidBy: S.exp.paidBy, split: S.exp.split || allIds(), date: $("e-date").value || today(), createdAt: Date.now() };
     const typed = [$("e-amount").value, $("e-desc").value];
     $("e-amount").value = ""; $("e-desc").value = "";
     adding = true;
     const saved = await addEntries([entry]).finally(() => { adding = false; });
-    if (saved) flash("Expense added.");
+    if (saved) flash(P_ ? "Personal expense added. The flat's balances didn't change." : "Expense added.");
     else if (!$("e-amount").value && !$("e-desc").value) { [$("e-amount").value, $("e-desc").value] = typed; render(); } // not saved: keep what they typed
   });
 
@@ -882,11 +1009,13 @@
     dateDay = t;
   }
   document.addEventListener("visibilitychange", rollDate);
+  S.book = lsGet(BOOK_KEY) === "p" ? "p" : "";
+  if (S.book === "p") S.person = me || "all";
   if (S.mode === "demo") {
     try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.former = d.former || []; S.entries = d.entries || []; S.deleted = d.deleted || []; } } catch {}
     render();
   } else {
-    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.former = c.former || []; S.formerKnown = !!c.formerKnown; S.entries = c.entries || []; S.deleted = c.deleted || []; S.log = c.log || []; S.lastSync = c.at || 0; } } catch {}
+    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.former = c.former || []; S.formerKnown = !!c.formerKnown; S.entries = c.entries || []; S.personalKnown = !!c.personalKnown; S.deleted = c.deleted || []; S.log = c.log || []; S.lastSync = c.at || 0; } } catch {}
     render();
     refresh();
     setInterval(() => { if (document.visibilityState === "visible" && !S.busy) refresh(); else render(); }, POLL_MS);

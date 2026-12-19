@@ -48,6 +48,17 @@ window.FLAT_LEDGER_API = "https://script.google.com/macros/s/AKfy..../exec";
 - **Removing someone who hasn't settled (admin only):** tap **Remove** twice and enter the admin PIN. Whatever they still owe (or are owed) is shared equally by everyone left: if they owed ₹300 and 5 remain, each of the 5 owes ₹60 more; if they were owed ₹300, each owes ₹60 less and the leaver doesn't get it back. This shows in the copy as "<name> moved out", and it can be deleted with the admin PIN to undo it.
 - **Last resort:** in the Sheet, use **File → Version history** to go back to any earlier state.
 
+## Personal expenses (outings between some of you)
+When two or three of you go out and one person pays, switch to **Personal** at the top and add it there. It works like this:
+- **Pick who shared it.** The payer starts selected; tap the others. Untap the payer if they only paid for someone else, like a ticket for a friend. The same group stays selected for the next entry.
+- **Each pair settles directly.** If Rajnish paid ₹900 for himself, Akhil and Hemant, the app shows "Akhil pays Rajnish ₹300" and "Hemant pays Rajnish ₹300". Nobody is told to pay someone they didn't go out with. If two people owe each other, it nets out to one payment.
+- **Settling up works the same as the flat's.** Tap **Mark paid**, and the other person confirms.
+- **It never touches the flat's balances or the kitty.** There are no advances in Personal, and the kitty can't pay.
+- **Personal opens on "Only me"**, showing just what you were part of. Anyone in the flat can switch to **Everyone**, so it's separate, not secret.
+- **Deleting works as in the flat**, under the same rules: delete within 15 minutes, otherwise the admin PIN, and anything deleted shows under Recently deleted.
+- **Someone moving out:** removing a flatmate still works if they have personal debts. Those debts stay under Personal until they're paid.
+- **Needs the updated `Code.gs`.** Until it's deployed, the Personal switch stays hidden. In the Sheet, personal rows have `p` in the `book` column of Entries.
+
 ## Good to know
 - **Anyone with the link and the flat PIN can see the ledger.** Keep both inside the flat's group.
 - **Typing amounts:** `1,200` and `1,25,000` are read as thousands; `12.50` (or `12,5`) as decimals. Amounts over ₹1 crore are refused as typos.

@@ -14,7 +14,9 @@ const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry wi
 // pinHash: each person's own PIN (hashed). Clear the cell to reset it.
 // left: when they moved out (kept so old entries keep their name). joined: when they were added.
 const MEMBER_COLS = ["id", "name", "left", "pinHash", "joined"];
-const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy"];
+const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy", "book"];
+// book "p": a personal expense or payment between some flatmates (a dinner out, a trip).
+// Kept apart from the flat's balances and the kitty; sent to phones as "personal".
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
 // "writeoff": the admin removed someone who wasn't settled. amount = their balance (+ owed to them, − they owed),
 // member = who left, split = the people who now share it.
@@ -202,6 +204,14 @@ function nameOf_(members, id) {
 function money_(n) { return "₹" + (Math.round(Number(n) * 100) / 100); }
 
 function describe_(e, members) {
+  if (e.book === "p") {
+    if (e.type === "expense") {
+      const n = (e.split || []).length || 1;
+      return "Personal · " + (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy) +
+        " · shared by " + (e.split || []).map(function (id) { return nameOf_(members, id); }).join(", ") + " (" + money_(e.amount / n) + " each)";
+    }
+    return "Personal · " + nameOf_(members, e.from) + " paid " + nameOf_(members, e.to) + " " + money_(e.amount);
+  }
   if (e.type === "expense") return (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy) + " · " + splitText_(e, members);
   if (e.type === "writeoff") {
     const n = (e.split || []).length || 1, amt = Math.abs(Number(e.amount));
@@ -244,15 +254,17 @@ function entryFromRow_(e) {
     createdAt: Number(e.createdAt) || 0,
     deletedAt: Number(e.deletedAt) || 0, deletedBy: String(e.deletedBy || ""),
     status: String(e.status || ""), addedBy: String(e.addedBy || ""),
+    book: e.book === "p" ? "p" : "",
   };
 }
 
 function readAll_() {
-  const entries = [], deleted = [];
+  // Personal entries go in their own list, so an older app (which doesn't know about them) never adds them to the flat's balances.
+  const entries = [], personal = [], deleted = [];
   rows_(sheet_("Entries", ENTRY_COLS), ENTRY_COLS).forEach(function (r) {
     if (r.id === "" || r.id == null) return;
     const e = entryFromRow_(r);
-    (e.deletedAt ? deleted : entries).push(e);
+    (e.deletedAt ? deleted : e.book === "p" ? personal : entries).push(e);
   });
   deleted.sort(function (a, b) { return b.deletedAt - a.deletedAt; });
 
@@ -267,7 +279,7 @@ function readAll_() {
   }
   const all = allMembers_();
   const former = all.filter(function (m) { return m.left; }).map(function (m) { return { id: m.id, name: m.name, left: m.left, joined: m.joined }; });
-  return { members: members_(), former: former, entries: entries, deleted: deleted.slice(0, 50), log: log, now: Date.now(), freeDeleteMs: FREE_DELETE_MS };
+  return { members: members_(), former: former, entries: entries, personal: personal, deleted: deleted.slice(0, 50), log: log, now: Date.now(), freeDeleteMs: FREE_DELETE_MS };
 }
 
 function clean_(s, max) { return String(s == null ? "" : s).slice(0, max || 80); }
@@ -288,12 +300,20 @@ function validEntry_(e, active, known) {
   const isActive = function (id) { return active.indexOf(id) >= 0; };
   const out = {};
   for (const k in e) out[k] = e[k];
+  out.book = e.book === "p" ? "p" : "";
+  if (out.book === "p") {
+    // Personal: only expenses and payments between people. No kitty, no advances.
+    if (e.type !== "expense" && e.type !== "payment") return null;
+    if (e.paidBy === "kitty" || e.from === "kitty" || e.to === "kitty") return null;
+  }
   // Only people living here now can share a new cost (a phone with an old list may still show someone who left).
   out.split = (Array.isArray(e.split) ? e.split : []).map(function (x) { return clean_(x, 40); })
     .filter(function (id) { return isActive(id) && id !== (e.type === "writeoff" ? e.member : null); });
   if (e.type === "expense") {
     if (e.paidBy !== "kitty" && !isActive(e.paidBy)) return null;
     if (!out.split.length) return null;
+    // Personal: the people picked are the ones who owe, so never quietly drop one (the rest would owe more).
+    if (out.book === "p" && (out.split.length !== (e.split || []).length || !out.split.some(function (id) { return id !== e.paidBy; }))) return null;
   } else if (e.type === "advance") {
     if (!isActive(e.member)) return null;
   } else if (e.type === "payment") {
@@ -326,14 +346,14 @@ function addEntries_(list, by, isAdmin) {
       clean_(e.desc), clean_(e.paidBy, 40), e.split.join(","),
       clean_(e.member, 40), clean_(e.from, 40), clean_(e.to, 40), now + i, "", "",
       (e.type === "payment" && e.from && e.to && e.from !== "kitty" && e.to !== "kitty") ? "pending" : "",
-      by,
+      by, e.book,
     ];
   });
   const sh = sheet_("Entries", ENTRY_COLS);
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, ENTRY_COLS.length).setValues(rows);
   const members = allMembers_();
   rows.forEach(function (r) {
-    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], createdAt: r[10], status: r[13] });
+    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], createdAt: r[10], status: r[13], book: r[15] });
     let action = e.type === "expense" ? "Expense added" : e.type === "advance" ? "Advance added" : e.type === "writeoff" ? "Balance shared out" : "Marked paid";
     let details = describe_(e, members);
     if (e.status === "pending") details += " · waiting for " + nameOf_(members, e.to) + " to confirm";

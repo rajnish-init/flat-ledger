@@ -210,6 +210,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 .pill-wait { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 4px 10px; border-radius: 999px; background: var(--warn-soft); }
 button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: pointer; min-height: 32px; }
 .ent.pending .amt { color: var(--muted); text-decoration: underline dotted; }
+.book-tabs { max-width: 420px; background: var(--sheet); border: 1px solid var(--line); }
+.book-tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
+.book-hint { background: var(--accent-soft); }
 .del.locked { color: var(--muted); opacity: 0.7; display: inline-flex; align-items: center; }
 </style>
 </head>
@@ -245,17 +248,23 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
     <div id="activity"></div>
   </section>
 
+  <div class="tabs book-tabs" id="book-tabs" role="tablist" aria-label="Which expenses" hidden>
+    <button type="button" role="tab" data-book="" aria-selected="true">Flat</button>
+    <button type="button" role="tab" data-book="p" aria-selected="false">Personal</button>
+  </div>
+  <p class="banner book-hint" id="book-hint" hidden>For things only some of you share, like a dinner out, a movie or a trip. One person pays, and each person owes them their part. None of this touches the flat's balances or the kitty.</p>
+
   <main class="grid" id="grid">
     <section class="card area-balances">
       <div class="sec-head">
-        <h2>Who owes what</h2>
+        <h2 id="bal-title">Who owes what</h2>
         <span class="sub num" id="totals"></span>
       </div>
       <div id="balances" class="bal-grid"></div>
     </section>
 
     <section class="card area-add" id="add-card">
-      <div class="tabs" role="tablist" aria-label="Add to ledger">
+      <div class="tabs" id="add-tabs" role="tablist" aria-label="Add to ledger">
         <button type="button" role="tab" id="tab-expense" data-tab="expense" aria-selected="true">Expense</button>
         <button type="button" role="tab" id="tab-advance" data-tab="advance" aria-selected="false">Advance</button>
       </div>
@@ -293,13 +302,13 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
     </section>
 
     <section class="card area-settle">
-      <div class="sec-head"><h2>Settle up</h2><span class="sub">Fewest payments to clear everything</span></div>
+      <div class="sec-head"><h2>Settle up</h2><span class="sub" id="settle-sub">Fewest payments to clear everything</span></div>
       <div id="settle" class="settle-list"></div>
     </section>
 
     <section class="card area-ledger">
       <div class="sec-head">
-        <h2>The copy</h2>
+        <h2 id="ledger-title">The copy</h2>
         <div class="row" style="align-items:center">
           <span class="sub num" id="month-total"></span>
           <select id="person" class="month-sel" aria-label="Show what someone bought"></select>
@@ -370,6 +379,6 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
   </div>
 </div>
 <script src="config.js?v=5"></script>
-<script src="app.js?v=19"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>
