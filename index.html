@@ -216,9 +216,9 @@ button.pill-wait { border: 0; color: inherit; font-family: inherit; cursor: poin
 .book-tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
 .book-hint { background: var(--accent-soft); }
 /* Personal gets its own accent, so it's always clear which book you're adding to. */
-body[data-book="p"] { --accent: #7a3fc4; --accent-soft: #f1e9fc; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) body[data-book="p"] { --accent: #c3a2ff; --accent-soft: #2e2350; } }
-:root[data-theme="dark"] body[data-book="p"] { --accent: #c3a2ff; --accent-soft: #2e2350; }
+body[data-ledger="p"] { --accent: #7a3fc4; --accent-soft: #f1e9fc; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) body[data-ledger="p"] { --accent: #c3a2ff; --accent-soft: #2e2350; } }
+:root[data-theme="dark"] body[data-ledger="p"] { --accent: #c3a2ff; --accent-soft: #2e2350; }
 .del.locked { color: var(--muted); opacity: 0.7; display: inline-flex; align-items: center; }
 </style>
 </head>
@@ -385,6 +385,6 @@ body[data-book="p"] { --accent: #7a3fc4; --accent-soft: #f1e9fc; }
   </div>
 </div>
 <script src="config.js?v=5"></script>
-<script src="app.js?v=23"></script>
+<script src="app.js?v=24"></script>
 </body>
 </html>
