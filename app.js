@@ -7,7 +7,7 @@
   const ME_KEY = "flat-ledger-usual-payer"; // remembers who usually pays on this phone
   const ID_KEY = "flat-ledger-me";          // whose phone this is (recorded with every change)
   const ADMIN_KEY = "flat-ledger-admin";    // admin PIN
-  const BOOK_KEY = "flat-ledger-book";      // which book this phone last looked at: "" (flat) or "p" (personal)
+  const BOOK_KEY = "flat-ledger-book";      // no longer used: the app always opens on Flat
   const POLL_MS = 15000;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -828,7 +828,7 @@
   }
 
   function setBook(b) {
-    S.book = b === "p" ? "p" : ""; lsSet(BOOK_KEY, S.book);
+    S.book = b === "p" ? "p" : "";
     S.month = "all"; S.ledgerLimit = 25; S.pendingDel = null;
     S.person = S.book === "p" && S.members.some((m) => m.id === me) ? me : "all"; // personal starts with what you were part of
     $("e-err").textContent = "";
@@ -1014,8 +1014,14 @@
     dateDay = t;
   }
   document.addEventListener("visibilitychange", rollDate);
-  S.book = lsGet(BOOK_KEY) === "p" ? "p" : "";
-  if (S.book === "p") S.person = me || "all";
+  // The app always opens on Flat. Coming back after more than 5 minutes away counts as opening it again
+  // (phones often resume the app instead of reloading it); a quick switch to another app keeps you where you were.
+  lsDel(BOOK_KEY); // older versions remembered the last book
+  let hiddenAt = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (S.book && hiddenAt && Date.now() - hiddenAt > 5 * 60 * 1000) setBook("");
+  });
   if (S.mode === "demo") {
     try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.former = d.former || []; S.entries = d.entries || []; S.deleted = d.deleted || []; } } catch {}
     render();

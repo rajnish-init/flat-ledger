@@ -54,6 +54,7 @@ When two or three of you go out and one person pays, switch to **Personal** at t
 - **Each pair settles directly.** If Rajnish paid ₹900 for himself, Akhil and Hemant, the app shows "Akhil pays Rajnish ₹300" and "Hemant pays Rajnish ₹300". Nobody is told to pay someone they didn't go out with. If two people owe each other, it nets out to one payment.
 - **Settling up works the same as the flat's.** Tap **Mark paid**, and the other person confirms.
 - **It never touches the flat's balances or the kitty.** There are no advances in Personal, and the kitty can't pay.
+- **The app always opens on Flat.** Coming back after more than 5 minutes away also returns to Flat. A quick switch to another app (to pay on UPI, say) keeps you on Personal.
 - **Personal opens on "Only me"**, showing just what you were part of. Anyone in the flat can switch to **Everyone**, so it's separate, not secret.
 - **Personal has its own Latest activity and Recently deleted.** Deleting follows the same rules as the flat: delete your own entry within 15 minutes, otherwise use the admin PIN. Flatmate and PIN changes show under Flat.
 - **Someone moving out:** removing a flatmate still works if they have personal debts. Those debts stay under Personal until they're paid.
