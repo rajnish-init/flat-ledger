@@ -55,7 +55,8 @@
     // Personal book: costs only some flatmates share (a dinner out, a trip). Never touches the flat's balances.
     book: "",
     personalKnown: !API, // true once the server keeps personal entries apart (demo mode always can)
-    pexp: { paidBy: null, split: null },
+    sharesKnown: !API, // the server keeps unequal personal shares (demo mode always can)
+    pexp: { paidBy: null, split: null, exact: false, shares: {} }, // shares: what's typed per person, as text
   };
   let pin = lsGet(PIN_KEY) || "";
   let dateDay = today(); // the day the date fields were last set to
@@ -102,6 +103,7 @@
     S.formerKnown = Array.isArray(data.former);
     S.former = data.former || [];
     S.personalKnown = Array.isArray(data.personal);
+    S.sharesKnown = (data.features || []).includes("shares");
     S.entries = (data.entries || []).concat((data.personal || []).map((e) => ({ ...e, book: "p" })));
     S.deleted = data.deleted || [];
     S.log = data.log || [];
@@ -110,7 +112,7 @@
     S.lastSync = Date.now();
     S.mode = "synced";
     if ($("banner").dataset.kind === "net") hideBanner();
-    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, former: S.former, formerKnown: S.formerKnown, entries: S.entries, personalKnown: S.personalKnown, deleted: S.deleted, log: S.log, at: S.lastSync }));
+    lsSet(CACHE_KEY, JSON.stringify({ members: S.members, former: S.former, formerKnown: S.formerKnown, entries: S.entries, personalKnown: S.personalKnown, sharesKnown: S.sharesKnown, deleted: S.deleted, log: S.log, at: S.lastSync }));
   }
   function failed(err, during, retry) {
     if (err && err.code === "pin") { showGate(pin ? "That PIN didn't work. Ask whoever set up the ledger." : ""); return; }
@@ -359,6 +361,13 @@
   const isP = (e) => e.book === "p";
   const inBook = (e) => isP(e) === (S.book === "p");
   const personal = () => S.book === "p";
+  // What one person owes for a personal expense: their own amount if it was split unequally, else an equal part.
+  const unequal = (e) => Array.isArray(e.shares) && e.shares.length > 0 && e.shares.length === (e.split || []).length;
+  function shareOf(e, id) {
+    const split = e.split || [], i = split.indexOf(id);
+    if (i < 0) return 0;
+    return unequal(e) ? Number(e.shares[i]) || 0 : (Number(e.amount) || 0) / split.length;
+  }
 
   // Personal book: each pair settles between themselves, so nobody is told to pay someone
   // they never went out with.
@@ -380,7 +389,7 @@
         if (!split.length) continue;
         spent += amt;
         person(e.paidBy).paid += amt;
-        split.forEach((id) => { person(id).share += amt / split.length; owe(id, e.paidBy, amt / split.length); });
+        split.forEach((id) => { const s = shareOf(e, id); person(id).share += s; owe(id, e.paidBy, s); });
       } else if (e.type === "payment") {
         if (isPending(e) && !includePending) continue;
         person(e.from).sent += amt; person(e.to).recv += amt;
@@ -587,6 +596,25 @@
     $("e-items").innerHTML = items.map((x) => `<option value="${esc(x)}"></option>`).join("");
   }
 
+  // Exact amounts (personal): one box per person who shared it. Rebuilt only when that list changes,
+  // so a background sync never wipes what someone is typing.
+  let sharesSig = null;
+  function renderShares(on) {
+    const box = $("e-shares");
+    box.hidden = !on;
+    const ids = on ? S.members.map((m) => m.id).filter((id) => (S.pexp.split || []).includes(id)) : [];
+    const sig = S.pexp.paidBy + "/" + ids.map((id) => id + ":" + nameOf(id)).join("|");
+    if (sig === sharesSig) return;
+    sharesSig = sig;
+    box.innerHTML = ids.map((id) => `<label class="share-row"><span>${esc(nameOf(id))}${id === S.pexp.paidBy ? ` <span class="hint">(paid)</span>` : ""}</span>
+      <span class="amount-box"><input inputmode="decimal" placeholder="0" data-share="${esc(id)}" value="${esc(S.pexp.shares[id] || "")}" aria-label="${esc(nameOf(id))}'s share"></span></label>`).join("");
+  }
+  function typedShares() {
+    const out = {};
+    for (const id of S.pexp.split || []) { const v = parseAmount(S.pexp.shares[id]); out[id] = v > 0 ? v : 0; }
+    return out;
+  }
+
   function render() {
     rollDate();
     if (!S.personalKnown) S.book = ""; // the Apps Script must be updated before personal entries can be kept apart
@@ -687,12 +715,29 @@
 
     for (const g in groups) { const el = $("c-" + g); if (el) el.innerHTML = chipHTML(g); }
     const amt = parseAmount($("e-amount").value);
+    const exact = P_ && S.sharesKnown && S.pexp.exact;
+    $("e-mode").hidden = !(P_ && S.sharesKnown);
+    document.querySelectorAll("[data-pmode]").forEach((b) => b.setAttribute("aria-selected", String((b.dataset.pmode === "exact") === !!S.pexp.exact)));
+    renderShares(exact);
+    $("e-amount").required = !exact; // with exact amounts, a blank total means "whatever they add up to"
     if (P_) {
       const sp = S.pexp.split || [], payer = S.pexp.paidBy;
       const owers = sp.filter((id) => id !== payer);
-      $("e-hint").textContent = !sp.length ? "Tap everyone who shared it (include yourself if you did)."
-        : !owers.length ? `Tap who ${nameOf(payer)} paid for.`
-        : amt > 0 ? `${money(amt / sp.length)} each. ${owers.map(nameOf).join(", ")} ${owers.length === 1 ? "owes" : "each owe"} ${nameOf(payer)} ${money(amt / sp.length)}.` : "";
+      if (!sp.length) $("e-hint").textContent = "Tap everyone who shared it (include yourself if you did).";
+      else if (!owers.length) $("e-hint").textContent = `Tap who ${nameOf(payer)} paid for.`;
+      else if (exact) {
+        const typed = typedShares();
+        const sum = r2(sp.reduce((t, id) => t + (typed[id] || 0), 0));
+        const total = amt > 0 ? r2(amt) : sum;
+        const owes = owers.filter((id) => typed[id] > 0).map((id) => `${nameOf(id)} owes ${nameOf(payer)} ${money(typed[id])}`);
+        $("e-amount").placeholder = !(amt > 0) && sum > 0 ? String(sum) : "0";
+        $("e-hint").textContent = !sum ? "Type each person's share. Leave the amount blank to use their total."
+          : Math.abs(sum - total) < 0.005 ? `Total ${money(total)}. ${owes.join(", ")}.`
+          : sum < total ? `${money(total - sum)} still to share out (${money(sum)} of ${money(total)}).`
+          : `${money(sum - total)} too much: the shares add up to ${money(sum)}, but the amount is ${money(total)}.`;
+      }
+      else $("e-hint").textContent = amt > 0 ? `${money(amt / sp.length)} each. ${owers.map(nameOf).join(", ")} ${owers.length === 1 ? "owes" : "each owe"} ${nameOf(payer)} ${money(amt / sp.length)}.` : "";
+      if (!exact) $("e-amount").placeholder = "0";
     } else {
       const splitN = (S.exp.split || allIds()).length;
       $("e-hint").textContent = amt > 0 && splitN ? `${money(amt / splitN)} each for ${splitN} ${splitN === 1 ? "person" : "people"}${S.exp.paidBy === KITTY ? ", paid from the kitty" : ""}.` : "";
@@ -762,7 +807,7 @@
       .slice().sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || 0) - (a.createdAt || 0));
     const exps = list.filter((e) => e.type === "expense");
     if (P && P_) {
-      const share = exps.reduce((s, e) => s + ((e.split || []).includes(P) ? (Number(e.amount) || 0) / e.split.length : 0), 0);
+      const share = exps.reduce((s, e) => s + shareOf(e, P), 0);
       $("month-total").textContent = list.length ? `${P === me ? "Your" : nameOf(P) + "'s"} share ${money(share)}` : "";
     } else if (P) {
       const paid = exps.reduce((s, e) => s + (Number(e.amount) || 0), 0);
@@ -789,7 +834,9 @@
         if (e.type === "expense" && isP(e)) {
           const split = e.split || [];
           desc = e.desc || "Expense";
-          meta = `Paid by ${nameOf(e.paidBy)} · shared by ${split.map(nameOf).join(", ")} · ${money(e.amount / (split.length || 1))} each`;
+          meta = unequal(e)
+            ? `Paid by ${nameOf(e.paidBy)} · ${split.map((id, i) => `${nameOf(id)} ${money(e.shares[i])}`).join(", ")}`
+            : `Paid by ${nameOf(e.paidBy)} · shared by ${split.map(nameOf).join(", ")} · ${money(e.amount / (split.length || 1))} each`;
         } else if (e.type === "expense") {
           const known = knownIds();
           let split = (e.split || []).filter((id) => known.includes(id));
@@ -847,6 +894,8 @@
     if (tab) { S.tab = tab.dataset.tab; render(); return; }
     const bk = ev.target.closest("[data-book]");
     if (bk) { setBook(bk.dataset.book); return; }
+    const pm = ev.target.closest("[data-pmode]");
+    if (pm) { S.pexp.exact = pm.dataset.pmode === "exact"; render(); if (S.pexp.exact) $("e-shares").querySelector("input")?.focus(); return; }
     const chip = ev.target.closest("[data-g]");
     if (chip) { toggleChip(chip.dataset.g, chip.dataset.id); return; }
     if (ev.target.closest("#me-chip")) { showWho(); return; }
@@ -938,6 +987,7 @@
   });
 
   $("e-amount").addEventListener("input", render);
+  $("e-shares").addEventListener("input", (ev) => { const id = ev.target.dataset.share; if (id) { S.pexp.shares[id] = ev.target.value; render(); } });
   $("month").addEventListener("change", (e) => { S.month = e.target.value; S.ledgerLimit = 25; render(); });
   $("person").addEventListener("change", (e) => { S.person = e.target.value; S.ledgerLimit = 25; render(); });
   $("ledger-more").addEventListener("click", () => { S.ledgerLimit += 50; render(); });
@@ -947,21 +997,35 @@
   $("f-expense").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     if (adding) return;
-    const amount = parseAmount($("e-amount").value);
-    if (!(amount > 0)) { $("e-err").textContent = "Enter the amount you spent, like 250."; return; }
-    if (amount > MAX_AMOUNT) { $("e-err").textContent = "That amount looks too big. Check it."; return; }
+    let amount = parseAmount($("e-amount").value);
     const P_ = personal();
     const o = P_ ? S.pexp : S.exp;
-    if (!o.paidBy) { $("e-err").textContent = "Choose who paid."; return; }
-    if (P_ && !(o.split || []).some((id) => id !== o.paidBy)) { $("e-err").textContent = `Tap who shared it with ${nameOf(o.paidBy)}.`; return; }
+    const exact = P_ && S.sharesKnown && o.exact;
+    const err = (t) => { $("e-err").textContent = t; };
+    let shares = null;
+    if (exact) {
+      if (!(o.split || []).some((id) => id !== o.paidBy)) return err(`Tap who shared it with ${nameOf(o.paidBy)}.`);
+      const typed = typedShares();
+      const missing = o.split.find((id) => !(typed[id] > 0));
+      if (missing) return err(`Type ${nameOf(missing)}'s share, or untap ${nameOf(missing)} if they weren't part of it.`);
+      shares = o.split.map((id) => r2(typed[id]));
+      const sum = r2(shares.reduce((t, x) => t + x, 0));
+      if (!$("e-amount").value.trim()) amount = sum;
+      else if (amount > 0 && Math.abs(sum - r2(amount)) >= 0.005) return err(`The shares add up to ${money(sum)}, but the amount is ${money(amount)}. Fix one of them.`);
+    }
+    if (!(amount > 0)) return err("Enter the amount you spent, like 250.");
+    if (amount > MAX_AMOUNT) return err("That amount looks too big. Check it.");
+    if (!o.paidBy) return err("Choose who paid.");
+    if (P_ && !(o.split || []).some((id) => id !== o.paidBy)) return err(`Tap who shared it with ${nameOf(o.paidBy)}.`);
     $("e-err").textContent = "";
     const entry = P_
-      ? { type: "expense", book: "p", amount: r2(amount), desc: $("e-desc").value.trim() || "Outing", paidBy: o.paidBy, split: o.split.slice(), date: $("e-date").value || today(), createdAt: Date.now() }
+      ? { type: "expense", book: "p", amount: r2(amount), desc: $("e-desc").value.trim() || "Outing", paidBy: o.paidBy, split: o.split.slice(), ...(shares ? { shares } : {}), date: $("e-date").value || today(), createdAt: Date.now() }
       : { type: "expense", amount: r2(amount), desc: $("e-desc").value.trim() || "Shopping", paidBy: S.exp.paidBy, split: S.exp.split || allIds(), date: $("e-date").value || today(), createdAt: Date.now() };
     const typed = [$("e-amount").value, $("e-desc").value];
     $("e-amount").value = ""; $("e-desc").value = "";
     adding = true;
     const saved = await addEntries([entry]).finally(() => { adding = false; });
+    if (saved && shares) { S.pexp.shares = {}; sharesSig = null; render(); }
     if (saved) flash(P_ ? "Personal expense added. The flat's balances didn't change." : "Expense added.");
     else if (!$("e-amount").value && !$("e-desc").value) { [$("e-amount").value, $("e-desc").value] = typed; render(); } // not saved: keep what they typed
   });
@@ -1029,7 +1093,7 @@
     try { const d = JSON.parse(lsGet(DEMO_KEY)); if (d) { S.members = d.members || []; S.former = d.former || []; S.entries = d.entries || []; S.deleted = d.deleted || []; } } catch {}
     render();
   } else {
-    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.former = c.former || []; S.formerKnown = !!c.formerKnown; S.entries = c.entries || []; S.personalKnown = !!c.personalKnown; S.deleted = c.deleted || []; S.log = c.log || []; S.lastSync = c.at || 0; } } catch {}
+    try { const c = JSON.parse(lsGet(CACHE_KEY)); if (c) { S.members = c.members || []; S.former = c.former || []; S.formerKnown = !!c.formerKnown; S.entries = c.entries || []; S.personalKnown = !!c.personalKnown; S.sharesKnown = !!c.sharesKnown; S.deleted = c.deleted || []; S.log = c.log || []; S.lastSync = c.at || 0; } } catch {}
     render();
     refresh();
     setInterval(() => { if (document.visibilityState === "visible" && !S.busy) refresh(); else render(); }, POLL_MS);

@@ -51,6 +51,7 @@ window.FLAT_LEDGER_API = "https://script.google.com/macros/s/AKfy..../exec";
 ## Personal expenses (outings between some of you)
 When two or three of you go out and one person pays, switch to **Personal** at the top and add it there. It works like this:
 - **Pick who shared it.** The payer starts selected; tap the others. Untap the payer if they only paid for someone else, like a ticket for a friend. The same group stays selected for the next entry.
+- **Not everyone had the same?** Tap **Exact amounts** and type each person's part, for example Rajnish ₹100, Akhil ₹400 and Nitish ₹300 when Rajnish paid ₹800. Leave the amount blank and it uses their total. If you type an amount too, the parts must add up to it, and the app shows what's still left to share out.
 - **Each pair settles directly.** If Rajnish paid ₹900 for himself, Akhil and Hemant, the app shows "Akhil pays Rajnish ₹300" and "Hemant pays Rajnish ₹300". Nobody is told to pay someone they didn't go out with. If two people owe each other, it nets out to one payment.
 - **Settling up works the same as the flat's.** Tap **Mark paid**, and the other person confirms.
 - **It never touches the flat's balances or the kitty.** There are no advances in Personal, and the kitty can't pay.
@@ -58,7 +59,7 @@ When two or three of you go out and one person pays, switch to **Personal** at t
 - **Personal opens on "Only me"**, showing just what you were part of. Anyone in the flat can switch to **Everyone**, so it's separate, not secret.
 - **Personal has its own Latest activity and Recently deleted.** Deleting follows the same rules as the flat: delete your own entry within 15 minutes, otherwise use the admin PIN. Flatmate and PIN changes show under Flat.
 - **Someone moving out:** removing a flatmate still works if they have personal debts. Those debts stay under Personal until they're paid.
-- **Needs the updated `Code.gs`.** Until it's deployed, the Personal switch stays hidden. In the Sheet, personal rows have `p` in the `book` column of Entries.
+- **Needs the updated `Code.gs`.** Until it's deployed, the Personal switch stays hidden, and **Exact amounts** only shows once the newest version is deployed. In the Sheet, personal rows have `p` in the `book` column of Entries; exact amounts are in the `shares` column, in the same order as the names in `split`.
 
 ## Good to know
 - **Anyone with the link and the flat PIN can see the ledger.** Keep both inside the flat's group.

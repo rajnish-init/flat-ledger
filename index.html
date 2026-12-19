@@ -129,6 +129,14 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 .chip { border: 1px solid var(--rule); background: var(--sheet); color: var(--ink); font: 500 0.88rem var(--font-body); padding: 6px 12px; border-radius: 999px; cursor: pointer; }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .chip.k[aria-pressed="false"] { border-style: dashed; }
+.split-mode { max-width: 300px; margin: 0; }
+.split-mode button { padding-block: 6px; font-size: 0.84rem; }
+.shares { display: flex; flex-direction: column; gap: 8px; }
+.share-row { display: flex; align-items: center; gap: 12px; }
+.share-row > span { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-row .amount-box { flex: 0 0 140px; }
+.share-row .amount-box::before { font-size: 1rem; }
+.share-row input { padding-left: 28px; font-size: 1.05rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .linkbtn { border: 0; background: none; color: var(--accent); font: 600 0.8rem var(--font-body); cursor: pointer; padding: 0; }
 .btn { border: 0; background: var(--accent); color: var(--accent-ink); font: 700 0.95rem var(--font-body); padding: 11px 16px; border-radius: 10px; cursor: pointer; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -285,6 +293,11 @@ body[data-ledger="p"] { --accent: #7a3fc4; --accent-soft: #f1e9fc; }
         <label class="field"><span>What was it?</span><input type="text" id="e-desc" list="e-items" autocomplete="off" placeholder="Vegetables, milk, gas cylinder…" maxlength="80"><datalist id="e-items"></datalist></label>
         <div class="field"><span class="lbl">Paid by</span><div class="chips" id="c-exp-paid"></div></div>
         <div class="field"><span class="lbl"><span id="split-label">Split between</span> <button type="button" class="linkbtn" data-g="exp-split" data-id="__all">Everyone</button></span><div class="chips" id="c-exp-split"></div></div>
+        <div class="tabs split-mode" id="e-mode" role="tablist" aria-label="How to split it" hidden>
+          <button type="button" role="tab" data-pmode="equal" aria-selected="true">Equally</button>
+          <button type="button" role="tab" data-pmode="exact" aria-selected="false">Exact amounts</button>
+        </div>
+        <div class="shares" id="e-shares" hidden></div>
         <p class="hint" id="e-hint"></p>
         <p class="err" id="e-err"></p>
         <button class="btn" type="submit" id="e-submit">Add expense</button>
@@ -385,6 +398,6 @@ body[data-ledger="p"] { --accent: #7a3fc4; --accent-soft: #f1e9fc; }
   </div>
 </div>
 <script src="config.js?v=5"></script>
-<script src="app.js?v=24"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>

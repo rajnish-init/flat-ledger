@@ -14,7 +14,7 @@ const FREE_DELETE_MS = 15 * 60 * 1000; // anyone may delete their fresh entry wi
 // pinHash: each person's own PIN (hashed). Clear the cell to reset it.
 // left: when they moved out (kept so old entries keep their name). joined: when they were added.
 const MEMBER_COLS = ["id", "name", "left", "pinHash", "joined"];
-const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy", "book"];
+const ENTRY_COLS = ["id", "type", "date", "amount", "desc", "paidBy", "split", "member", "from", "to", "createdAt", "deletedAt", "deletedBy", "status", "addedBy", "book", "shares"];
 // book "p": a personal expense or payment between some flatmates (a dinner out, a trip).
 // Kept apart from the flat's balances and the kitty; sent to phones as "personal".
 const LOG_COLS = ["time", "who", "action", "details", "entryId"];
@@ -207,8 +207,9 @@ function describe_(e, members) {
   if (e.book === "p") {
     if (e.type === "expense") {
       const n = (e.split || []).length || 1;
-      return "Personal · " + (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy) +
-        " · shared by " + (e.split || []).map(function (id) { return nameOf_(members, id); }).join(", ") + " (" + money_(e.amount / n) + " each)";
+      const head = "Personal · " + (e.desc || "Expense") + " " + money_(e.amount) + " · paid by " + nameOf_(members, e.paidBy) + " · shared by ";
+      if ((e.shares || []).length) return head + e.split.map(function (id, i) { return nameOf_(members, id) + " " + money_(e.shares[i]); }).join(", ");
+      return head + (e.split || []).map(function (id) { return nameOf_(members, id); }).join(", ") + " (" + money_(e.amount / n) + " each)";
     }
     return "Personal · " + nameOf_(members, e.from) + " paid " + nameOf_(members, e.to) + " " + money_(e.amount);
   }
@@ -255,7 +256,14 @@ function entryFromRow_(e) {
     deletedAt: Number(e.deletedAt) || 0, deletedBy: String(e.deletedBy || ""),
     status: String(e.status || ""), addedBy: String(e.addedBy || ""),
     book: e.book === "p" ? "p" : "",
+    // Personal only: what each person in split owes, in the same order. Empty means equal shares.
+    shares: sharesFrom_(e.shares, String(e.split || "").split(",").filter(String).length),
   };
+}
+
+function sharesFrom_(v, n) {
+  const a = String(v == null ? "" : v).split(",").filter(String).map(Number);
+  return a.length === n && a.every(function (x) { return isFinite(x); }) ? a : [];
 }
 
 function readAll_() {
@@ -279,7 +287,7 @@ function readAll_() {
   }
   const all = allMembers_();
   const former = all.filter(function (m) { return m.left; }).map(function (m) { return { id: m.id, name: m.name, left: m.left, joined: m.joined }; });
-  return { members: members_(), former: former, entries: entries, personal: personal, deleted: deleted.slice(0, 50), log: log, now: Date.now(), freeDeleteMs: FREE_DELETE_MS };
+  return { members: members_(), former: former, entries: entries, personal: personal, deleted: deleted.slice(0, 50), log: log, now: Date.now(), freeDeleteMs: FREE_DELETE_MS, features: ["shares"] };
 }
 
 function clean_(s, max) { return String(s == null ? "" : s).slice(0, max || 80); }
@@ -301,6 +309,7 @@ function validEntry_(e, active, known) {
   const out = {};
   for (const k in e) out[k] = e[k];
   out.book = e.book === "p" ? "p" : "";
+  out.shares = []; // set below for a personal expense with unequal shares; never taken as sent
   if (out.book === "p") {
     // Personal: only expenses and payments between people. No kitty, no advances.
     if (e.type !== "expense" && e.type !== "payment") return null;
@@ -314,6 +323,14 @@ function validEntry_(e, active, known) {
     if (!out.split.length) return null;
     // Personal: the people picked are the ones who owe, so never quietly drop one (the rest would owe more).
     if (out.book === "p" && (out.split.length !== (e.split || []).length || !out.split.some(function (id) { return id !== e.paidBy; }))) return null;
+    // Personal, unequal: one amount per person, each above zero, adding up to the total.
+    if (out.book === "p" && Array.isArray(e.shares) && e.shares.length) {
+      if (e.shares.length !== out.split.length || new Set(out.split).size !== out.split.length) return null;
+      out.shares = e.shares.map(function (x) { return Math.round(Number(x) * 100) / 100; });
+      if (!out.shares.every(function (x) { return isFinite(x) && x > 0; })) return null;
+      const sum = out.shares.reduce(function (a, x) { return a + x; }, 0);
+      if (Math.abs(sum - Math.round(amt * 100) / 100) > 0.005) return null;
+    }
   } else if (e.type === "advance") {
     if (!isActive(e.member)) return null;
   } else if (e.type === "payment") {
@@ -346,14 +363,14 @@ function addEntries_(list, by, isAdmin) {
       clean_(e.desc), clean_(e.paidBy, 40), e.split.join(","),
       clean_(e.member, 40), clean_(e.from, 40), clean_(e.to, 40), now + i, "", "",
       (e.type === "payment" && e.from && e.to && e.from !== "kitty" && e.to !== "kitty") ? "pending" : "",
-      by, e.book,
+      by, e.book, (e.shares || []).join(","),
     ];
   });
   const sh = sheet_("Entries", ENTRY_COLS);
   sh.getRange(sh.getLastRow() + 1, 1, rows.length, ENTRY_COLS.length).setValues(rows);
   const members = allMembers_();
   rows.forEach(function (r) {
-    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], createdAt: r[10], status: r[13], book: r[15] });
+    const e = entryFromRow_({ id: r[0], type: r[1], amount: r[3], desc: r[4], paidBy: r[5], split: r[6], member: r[7], from: r[8], to: r[9], createdAt: r[10], status: r[13], book: r[15], shares: r[16] });
     let action = e.type === "expense" ? "Expense added" : e.type === "advance" ? "Advance added" : e.type === "writeoff" ? "Balance shared out" : "Marked paid";
     let details = describe_(e, members);
     if (e.status === "pending") details += " · waiting for " + nameOf_(members, e.to) + " to confirm";
